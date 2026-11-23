@@ -1,7 +1,7 @@
 import Foundation
 
 /// Converts post descriptions between what the user types and what the site
-/// stores. See specifications.md section 8.
+/// stores. See SPECIFICATIONS.md section 8.
 ///
 /// When the site's description format is HTML, descriptions are sent
 /// HTML-encoded, as the node form saves them. The app never renders

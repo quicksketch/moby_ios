@@ -2,7 +2,7 @@ import MobyCore
 import SwiftUI
 
 /// The list of sites and whether the user is logged in to each. See
-/// specifications.md, "Sites".
+/// SPECIFICATIONS.md, "Sites".
 struct SitesView: View {
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router

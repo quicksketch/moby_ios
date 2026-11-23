@@ -1,7 +1,7 @@
 import Foundation
 
 /// ISO 8601 dates, which the API requires to include a UTC offset. See
-/// specifications.md section 10.
+/// SPECIFICATIONS.md section 10.
 public enum IsoDates {
 
     /// Formats a date with the time zone's offset, such as

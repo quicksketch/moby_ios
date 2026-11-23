@@ -4,7 +4,7 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
-/// The post editor. See specifications.md, "Post editor".
+/// The post editor. See SPECIFICATIONS.md, "Post editor".
 struct EditorView: View {
     let postId: Int64?
     @Environment(AppModel.self) private var model

@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /// Buttons floating in the lower right corner, over the screen's content, as in
-/// the Android app. See specifications.md, "Feed" and "Post page".
+/// the Android app. See SPECIFICATIONS.md, "Feed" and "Post page".
 ///
 /// The buttons are hosted in their own UIKit view. Drawn directly over a web
 /// view, SwiftUI buttons lose their taps to it.

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The screens, as pushed onto the navigation stack. See specifications.md
+/// The screens, as pushed onto the navigation stack. See SPECIFICATIONS.md
 /// section 4.
 enum Route: Hashable {
     case login(siteId: String?)

@@ -1,7 +1,7 @@
 import Foundation
 
 /// Finds hashtags in descriptions by the same rules as the site, so the app can
-/// show them as tags while the user types. See specifications.md section 7.
+/// show them as tags while the user types. See SPECIFICATIONS.md section 7.
 public enum Hashtags {
 
     /// A "#" and a letter, then letters, marks, numbers, "_" and "-". It must

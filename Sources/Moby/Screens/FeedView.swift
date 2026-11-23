@@ -1,7 +1,7 @@
 import MobyCore
 import SwiftUI
 
-/// The open site's recent posts. See specifications.md, "Feed".
+/// The open site's recent posts. See SPECIFICATIONS.md, "Feed".
 @MainActor
 @Observable
 final class FeedModel {

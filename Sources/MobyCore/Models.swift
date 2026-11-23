@@ -1,7 +1,7 @@
 import Foundation
 
 // Models for the Moby REST API. See moby_docs/API.md for the meaning of each
-// property, and moby_docs/specifications.md section 2 for the defaults used
+// property, and moby_docs/SPECIFICATIONS.md section 2 for the defaults used
 // when older sites leave a property out.
 
 public struct Discovery: Decodable, Sendable {

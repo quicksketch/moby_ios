@@ -44,7 +44,7 @@ final class EditorMedia: Identifiable {
     }
 }
 
-/// Creates a new post, or edits an existing one. See specifications.md,
+/// Creates a new post, or edits an existing one. See SPECIFICATIONS.md,
 /// "Post editor".
 @MainActor
 @Observable

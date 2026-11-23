@@ -3,7 +3,7 @@ import SwiftUI
 import WebKit
 
 /// Shows a post's real page, as the site renders it for the user. See
-/// specifications.md, "Post page".
+/// SPECIFICATIONS.md, "Post page".
 struct PostView: View {
     let postId: Int64
     @Environment(AppModel.self) private var model

@@ -2,7 +2,7 @@ import Foundation
 import Security
 
 /// Stores API tokens in the Keychain, readable after the first unlock and
-/// never restored to another device. See specifications.md section 13.
+/// never restored to another device. See SPECIFICATIONS.md section 13.
 enum Keychain {
     private static let service = "org.mobyapp.token"
 

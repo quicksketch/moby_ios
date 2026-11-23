@@ -34,7 +34,7 @@ public struct ThumbnailImage: Sendable {
     }
 }
 
-/// A client for one site's Moby API. See specifications.md section 2.
+/// A client for one site's Moby API. See SPECIFICATIONS.md section 2.
 public struct MobyAPI: Sendable {
     public let baseURL: URL
     private let transport: HTTPTransport
@@ -151,7 +151,7 @@ public struct MobyAPI: Sendable {
 }
 
 /// A message for the user describing why a request failed. See
-/// specifications.md section 12.
+/// SPECIFICATIONS.md section 12.
 public func userMessage(for error: Error) -> String {
     switch error {
     case let error as APIError: return error.message

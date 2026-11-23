@@ -2,7 +2,7 @@ import Foundation
 import MobyCore
 
 /// Sends the API's requests with URLSession, with the timeouts from
-/// specifications.md section 2.
+/// SPECIFICATIONS.md section 2.
 final class URLSessionTransport: NSObject, HTTPTransport, URLSessionTaskDelegate, @unchecked Sendable {
     static let shared = URLSessionTransport()
 

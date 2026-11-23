@@ -35,7 +35,7 @@ public struct PostDraft: Sendable {
 }
 
 /// Builds the JSON bodies for creating and updating posts. See
-/// specifications.md, "Post editor", for the rules.
+/// SPECIFICATIONS.md, "Post editor", for the rules.
 public enum PostRequests {
 
     /// The body of POST /posts. `clientId` stays the same when the request is

@@ -3,7 +3,7 @@ import Foundation
 import MobyCore
 
 /// Reads videos' properties and compresses them to H.264 and AAC in MP4. See
-/// specifications.md section 6, "Video compression".
+/// SPECIFICATIONS.md section 6, "Video compression".
 enum VideoCompressor {
 
     /// A video's duration, and its size as displayed, or nil if unreadable.

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// A site's settings in the app. See specifications.md, "Settings".
+/// A site's settings in the app. See SPECIFICATIONS.md, "Settings".
 struct SettingsView: View {
     let siteId: String
     @Environment(AppModel.self) private var model

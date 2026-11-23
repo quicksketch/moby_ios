@@ -2,7 +2,7 @@ import MobyCore
 import SwiftUI
 import UIKit
 
-/// Adds a site, or logs in to a saved one. See specifications.md, "Add site
+/// Adds a site, or logs in to a saved one. See SPECIFICATIONS.md, "Add site
 /// and log in".
 struct LoginView: View {
     let siteId: String?

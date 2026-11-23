@@ -1,8 +1,9 @@
 # Moby for iOS
 
-An iOS app for posting to a Backdrop CMS site running the Moby (`moby`)
-module. It follows `../moby_docs/specifications.md`, so it works the
-same as the Android app.
+An iOS app for posting to a Backdrop CMS site running the
+[Moby (`moby`) module](https://github.com/backdrop-contrib/moby). It follows
+[SPECIFICATIONS.md](https://github.com/quicksketch/moby_docs/blob/main/SPECIFICATIONS.md), so it works the same as the
+[Android app](https://github.com/quicksketch/moby_android).
 
 It's built on Ubuntu with [xtool](https://xtool.sh), which builds, signs and
 installs iOS apps without a Mac.
@@ -37,7 +38,8 @@ prefix itself.
 
 `Sources/MobyCore/ApiVersion.swift` holds the API version the app is built
 for, which it sends as `?api=` on every request, and the list of changes it
-uses. See "Versioning" in `../moby_docs/specifications.md`.
+uses. See "Versioning" in
+[SPECIFICATIONS.md](https://github.com/quicksketch/moby_docs/blob/main/SPECIFICATIONS.md#versioning).
 
 After changing it, do a clean build (`rm -rf .build`, then `./run.sh`).
 Incremental `xtool` builds kept the old values compiled into the app.

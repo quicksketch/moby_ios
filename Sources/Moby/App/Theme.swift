@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /// The app's colors, which adapt to light and dark mode so actions stay
-/// legible. See specifications.md section 15.
+/// legible. See SPECIFICATIONS.md section 15.
 extension Color {
     /// Actions, links and icons: back, edit, settings, log out, and so on.
     /// Very light gray on dark backgrounds and dark gray on light ones, as the

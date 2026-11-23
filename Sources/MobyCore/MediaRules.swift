@@ -1,7 +1,7 @@
 import Foundation
 
 /// Checks picked photos and videos against the site's limits, and names them
-/// for upload. See specifications.md section 6, "Picking and checking".
+/// for upload. See SPECIFICATIONS.md section 6, "Picking and checking".
 public enum MediaRules {
 
     public struct Checked: Equatable, Sendable {
@@ -68,7 +68,7 @@ public enum MediaRules {
 }
 
 /// Decides whether and how to compress a video, from estimates alone. See
-/// specifications.md section 6, "Video compression".
+/// SPECIFICATIONS.md section 6, "Video compression".
 public enum VideoCompression {
     /// Videos over this size may be compressed by choice, even if they'd fit.
     public static let offerSize: Int64 = 200 * 1024 * 1024

@@ -1,7 +1,7 @@
 import Foundation
 
 /// The API version this app is built for, and what it does on sites with an
-/// older one. See "Versioning" in moby_docs/API.md and specifications.md.
+/// older one. See "Versioning" in moby_docs/API.md and SPECIFICATIONS.md.
 ///
 /// Every API change bumps the version. When the app starts using a change,
 /// raise `current` to its version and add it to `changes`, with a label if

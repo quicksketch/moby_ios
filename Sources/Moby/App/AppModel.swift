@@ -3,7 +3,7 @@ import MobyCore
 import Observation
 
 /// A site the user has added. Its token is kept in the Keychain; `loggedIn`
-/// records whether there is one. See specifications.md section 3.
+/// records whether there is one. See SPECIFICATIONS.md section 3.
 struct SavedSite: Codable, Identifiable, Hashable {
     var id: String
     var url: String
