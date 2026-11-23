@@ -85,6 +85,80 @@ On older iOS versions, or to tap elements by name, use WebDriverAgent (`tools/wd
 then `tools/wda.sh stop`), and turn off Settings → Developer → Enable UI
 Automation when done.
 
+## Releasing
+
+Publishing a release on GitHub runs `.github/workflows/release.yml` on a
+macOS runner. App Store builds need Xcode, so it doesn't use xtool:
+
+1. It runs the MobyCore tests.
+2. `release/prepare.py` writes the release build's inputs to `release/build/`:
+   - `Info.plist`, without the plain-HTTP exceptions for local sites;
+   - the app icon as an asset catalog;
+   - the version and signing settings.
+3. XcodeGen turns `release/project.yml` into an Xcode project.
+4. It archives the app and exports a signed `.ipa`, attached to the release as
+   `moby-ios-{version}.ipa`.
+5. It uploads the build to App Store Connect for TestFlight and App Review.
+   The run's summary says what to do next.
+
+Running the workflow by hand (Actions → Release → Run workflow) builds an
+unsigned copy, which checks the app compiles with Xcode without any secrets.
+
+- **Tag:** like Android, it must look like `v1.2.3`. The build number is
+  major × 1,000,000 + minor × 1,000 + patch.
+- **Privacy manifest:** `release/PrivacyInfo.xcprivacy` declares the
+  "required reason" APIs the app uses. Update it when the app starts using
+  another, such as file timestamps.
+- **Signing:** an Apple Distribution certificate and an App Store provisioning
+  profile, both renewed yearly. The secrets are listed at the top of the
+  workflow, and the steps to make them are below.
+
+### Setting up signing
+
+These run on Linux, with no Mac needed.
+
+1. **Make a key and certificate request**, and keep the key safe:
+   ```
+   openssl genrsa -out moby-distribution.key 2048
+   openssl req -new -key moby-distribution.key -out moby-distribution.csr -subj "/CN=Moby Distribution/C=US"
+   ```
+2. **Get the certificate.** In [Certificates](https://developer.apple.com/account/resources/certificates/list),
+   add an **Apple Distribution** certificate with the `.csr`, and download
+   `distribution.cer`.
+3. **Make the `.p12`** the workflow imports. `-legacy` keeps it readable by
+   macOS's `security` tool. It asks for a password.
+   ```
+   openssl x509 -inform DER -in distribution.cer -out distribution.pem
+   openssl pkcs12 -export -legacy -inkey moby-distribution.key -in distribution.pem -out distribution.p12
+   ```
+4. **Register the App ID.** In [Identifiers](https://developer.apple.com/account/resources/identifiers/list),
+   add an explicit App ID for `org.mobyapp.ios`. xtool's development
+   builds use their own `XTL-…` IDs, so this is separate.
+5. **Make the profile.** In [Profiles](https://developer.apple.com/account/resources/profiles/list),
+   add an **App Store Connect** profile for `org.mobyapp.ios` with the
+   certificate, and download it.
+6. **Create the app record.** In [App Store Connect](https://appstoreconnect.apple.com/apps),
+   add a new iOS app with the bundle ID `org.mobyapp.ios`. Uploads fail without
+   it.
+7. **Get an API key.** In App Store Connect → Users and Access →
+   Integrations, make a team key with the **App Manager** role, and download
+   its `.p8` file, which you can only download once. Note its key ID and the
+   issuer ID.
+8. **Add the secrets** to the repository:
+
+   | Secret | Value |
+   |---|---|
+   | `IOS_DISTRIBUTION_CERT_P12_BASE64` | `base64 -w0 distribution.p12` |
+   | `IOS_DISTRIBUTION_CERT_PASSWORD` | The `.p12` password |
+   | `IOS_PROVISIONING_PROFILE_BASE64` | `base64 -w0 Moby_App_Store.mobileprovision` |
+   | `APP_STORE_CONNECT_KEY_ID` | The API key's ID |
+   | `APP_STORE_CONNECT_ISSUER_ID` | The issuer ID |
+   | `APP_STORE_CONNECT_KEY_BASE64` | `base64 -w0 AuthKey_XXXXXXXXXX.p8` |
+
+Keep the key, `.p12` and `.p8` out of the repository; `.gitignore` covers
+them. When the certificate expires, repeat steps 1–3 and 5, and update the
+first three secrets.
+
 ## Status against the specification
 
 Tested on an iPhone 15 Plus with iOS 27.2.1 (adding a site, the feed,
@@ -130,5 +204,6 @@ Not done yet:
 - **SVG favicons.** `AsyncImage` can't show them, so the letter shows instead.
 - **Device names.** Login sends the hardware identifier, such as
   "iPhone (iPhone15,4)", rather than "iPhone 15 Plus".
-- **Release builds.** Plain HTTP to `*.ddev.site` and `localhost` is allowed
-  in `Info.plist` for every build; it should only be in debug builds.
+- **Plain HTTP.** `Info.plist` allows plain HTTP to `*.ddev.site`,
+  `localhost` and local addresses in xtool builds. App Store builds leave it
+  out (see Releasing).
