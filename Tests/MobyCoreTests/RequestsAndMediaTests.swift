@@ -1,0 +1,174 @@
+import Foundation
+import XCTest
+@testable import MobyCore
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+final class PostRequestsTests: XCTestCase {
+    let draft = PostDraft(description: "", date: "2026-10-27T18:30:00-06:00", location: nil,
+                          media: [PostMediaItem(id: 7, alt: "A dog")], published: nil, tags: nil)
+
+    func testCreateLeavesOutEmptyValues() {
+        let body = PostRequests.create(clientId: "abc", draft: draft)
+        XCTAssertEqual(body["client_id"] as? String, "abc")
+        XCTAssertNil(body["description"])
+        XCTAssertNil(body["location"])
+        XCTAssertNil(body["status"])
+        XCTAssertNil(body["tags"])
+    }
+
+    func testUpdateClearsDescriptionAndLocation() {
+        let body = PostRequests.update(draft)
+        XCTAssertEqual(body["description"] as? String, "")
+        XCTAssertTrue(body["location"] is NSNull)
+    }
+
+    func testSendsStatusTagsAndCoordinatesTogether() {
+        var d = draft
+        d.published = false
+        d.tags = ["hiking"]
+        d.location = Location(name: "Boulder", latitude: 40.0, longitude: nil)
+        let body = PostRequests.create(clientId: "x", draft: d)
+        XCTAssertEqual(body["status"] as? String, "draft")
+        XCTAssertEqual(body["tags"] as? [String], ["hiking"])
+        let location = body["location"] as? [String: Any]
+        XCTAssertEqual(location?["name"] as? String, "Boulder")
+        XCTAssertNil(location?["latitude"], "Coordinates are only sent as a pair")
+    }
+}
+
+final class VideoCompressionTests: XCTestCase {
+    let mb: Int64 = 1024 * 1024
+
+    func testUploadsSmallVideosAsTheyAre() {
+        XCTAssertEqual(VideoCompression.decide(size: 50 * mb, info: .init(duration: 30, width: 1920, height: 1080), maxSize: 100 * mb), .uploadOriginal)
+    }
+    func testCompressesTooLargeVideos() {
+        guard case .compress(let plan) = VideoCompression.decide(size: 300 * mb, info: .init(duration: 120, width: 3840, height: 2160), maxSize: 100 * mb) else {
+            return XCTFail("Expected compression")
+        }
+        XCTAssertEqual(plan.tier, .p1080)
+        XCTAssertEqual(plan.width, 1920)
+        XCTAssertEqual(plan.height, 1080)
+        XCTAssertLessThanOrEqual(plan.estimatedSize, 100 * mb)
+    }
+    func testRejectsWhenNothingWouldFit() {
+        XCTAssertEqual(VideoCompression.decide(size: 900 * mb, info: .init(duration: 3600, width: 1920, height: 1080), maxSize: 100 * mb),
+                       .reject(triedCompressing: true))
+        XCTAssertEqual(VideoCompression.decide(size: 900 * mb, info: nil, maxSize: 100 * mb), .reject(triedCompressing: false))
+    }
+    func testOffersCompressionForLargeVideosThatFit() {
+        guard case .offer = VideoCompression.decide(size: 400 * mb, info: .init(duration: 60, width: 3840, height: 2160), maxSize: 1024 * mb) else {
+            return XCTFail("Expected an offer")
+        }
+    }
+    func testOutputSizesAreEvenAndPortraitAware() {
+        XCTAssertEqual(VideoCompression.outputSize(width: 1080, height: 1920, shortSide: 720).0, 720)
+        XCTAssertEqual(VideoCompression.outputSize(width: 1080, height: 1920, shortSide: 720).1, 1280)
+        XCTAssertEqual(VideoCompression.outputSize(width: 641, height: 479, shortSide: 720).0, 640)
+    }
+    func testSmallVideosOnlyTry720p() {
+        let plan = VideoCompression.plan(.init(duration: 60, width: 1280, height: 720), maxSize: 20 * mb)
+        XCTAssertEqual(plan?.tier, .p720)
+    }
+}
+
+final class MediaRulesTests: XCTestCase {
+    func discovery(images: [String] = ["jpg", "png"], videos: [String] = ["mp4", "mov"]) throws -> Discovery {
+        let json = """
+        {"api_version":1,"site":{"name":"S","url":"https://s"},
+         "limits":{"max_upload_size":1000,"max_media_per_post":4},
+         "media":{"image":{"extensions":\(images),"max_size":800},"video":{"extensions":\(videos),"max_size":5000}}}
+        """
+        return try JSONDecoder().decode(Discovery.self, from: Data(json.utf8))
+    }
+
+    func testDefaultsForOlderSites() throws {
+        let d = try discovery()
+        XCTAssertEqual(d.limits.maxAltLength, 2000)
+        XCTAssertEqual(d.limits.maxTagsPerPost, 50)
+        XCTAssertFalse(d.features.tags)
+        XCTAssertFalse(d.description.html)
+        XCTAssertFalse(d.isUsable, "No auth mechanism")
+    }
+    func testDisplayOrder() throws {
+        XCTAssertEqual(try discovery().display.parts, ["date", "media", "description", "location"], "Older sites get the default")
+        let info = try JSONDecoder().decode(DisplayInfo.self, from: Data(#"{"order":["date","description","location","media"]}"#.utf8))
+        XCTAssertEqual(info.parts, ["date", "description", "location", "media"])
+        XCTAssertEqual(DisplayInfo(order: ["description", "tags", "media"]).parts, ["description", "media", "date", "location"])
+    }
+    func testNamesFilesAfterTheirType() throws {
+        let result = MediaRules.check(originalName: "IMG_1.JPEG", mimeType: "image/jpeg", preferredExtension: "jpeg", size: 10, discovery: try discovery())
+        XCTAssertEqual(try result.get().filename, "IMG_1.jpg")
+    }
+    func testConvertsHeic() throws {
+        let result = MediaRules.check(originalName: "IMG_2.HEIC", mimeType: "image/heic", preferredExtension: "heic", size: 99999, discovery: try discovery())
+        XCTAssertEqual(try result.get(), .init(type: "image", filename: "IMG_2.jpg", convertToJpeg: true))
+    }
+    func testRejectsLargePhotosAndOtherTypes() throws {
+        let d = try discovery()
+        if case .success = MediaRules.check(originalName: "a.png", mimeType: "image/png", preferredExtension: "png", size: 2000, discovery: d) { XCTFail() }
+        if case .success = MediaRules.check(originalName: "a.png", mimeType: "image/png", preferredExtension: "png", size: 900, discovery: d) {
+            XCTFail("Photos are limited by media.image.max_size, not max_upload_size")
+        }
+        if case .success = MediaRules.check(originalName: "a.pdf", mimeType: "application/pdf", preferredExtension: "pdf", size: 1, discovery: d) { XCTFail() }
+        if case .success = MediaRules.check(originalName: "a.webm", mimeType: "video/webm", preferredExtension: "webm", size: 1, discovery: d) { XCTFail() }
+    }
+}
+
+/// A transport that records requests and replies with canned responses.
+final class FakeTransport: HTTPTransport, @unchecked Sendable {
+    var requests: [URLRequest] = []
+    var replies: [(Int, String)] = []
+    func send(_ request: URLRequest, bodyFile: URL?, progress: (@Sendable (Double) -> Void)?) async throws -> (Data, HTTPURLResponse) {
+        requests.append(request)
+        let (status, body) = replies.isEmpty ? (200, "{}") : replies.removeFirst()
+        return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+    }
+}
+
+final class MobyAPITests: XCTestCase {
+    func testSendsTokenAndParsesErrors() async throws {
+        let transport = FakeTransport()
+        transport.replies = [(422, #"{"error":{"code":"validation_failed","message":"Nope","field":"description"}}"#)]
+        let api = MobyAPI(siteURL: "https://example.com/", transport: transport, token: { "t0k" })
+        do {
+            _ = try await api.getPost(5)
+            XCTFail("Expected an error")
+        } catch let error as APIError {
+            XCTAssertEqual(error.code, "validation_failed")
+            XCTAssertEqual(error.field, "description")
+        }
+        XCTAssertEqual(transport.requests[0].url?.absoluteString, "https://example.com/api/moby/posts/5?api=1")
+        XCTAssertEqual(transport.requests[0].value(forHTTPHeaderField: "Authorization"), "Bearer t0k")
+    }
+    func testUnexpectedErrorsGetAGenericMessage() async throws {
+        let transport = FakeTransport()
+        transport.replies = [(500, "<html>")]
+        let api = MobyAPI(siteURL: "https://example.com", transport: transport)
+        do { _ = try await api.me(); XCTFail() } catch let error as APIError {
+            XCTAssertEqual(error.code, "http_500")
+            XCTAssertEqual(error.message, "The site returned an unexpected error (500).")
+        }
+    }
+    func testEncodesTagSearches() async throws {
+        let transport = FakeTransport()
+        transport.replies = [(200, #"{"tags":["Rock & Roll"]}"#)]
+        let tags = try await MobyAPI(siteURL: "https://e.com", transport: transport).suggestTags("rock & r")
+        XCTAssertEqual(tags, ["Rock & Roll"])
+        XCTAssertEqual(transport.requests[0].url?.absoluteString, "https://e.com/api/moby/tags?search=rock%20%26%20r&limit=8&api=1")
+    }
+    func testDiscoversFromMeta() async throws {
+        let transport = FakeTransport()
+        transport.replies = [(200, """
+        {"api_version":1,"site":{"name":"S","url":"u"},"setup_issues":[],
+         "limits":{"max_upload_size":3000,"max_media_per_post":4},
+         "media":{"image":{"extensions":["jpg"],"max_size":1000},"video":{"extensions":["mp4"],"max_size":2000}}}
+        """)]
+        let discovery = try await MobyAPI(siteURL: "https://e.com", transport: transport).discover()
+        XCTAssertEqual(transport.requests[0].url?.absoluteString, "https://e.com/api/moby/meta?api=1")
+        XCTAssertEqual(discovery.media.image.maxSize, 1000)
+        XCTAssertEqual(discovery.media.video.maxSize, 2000)
+    }
+}

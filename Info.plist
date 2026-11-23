@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>Moby</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Moby adds your location to posts when you choose to.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Moby connects to sites on your local network when you add one by its local address.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<!-- Plain HTTP is allowed only to local development sites. Remove for release builds. -->
+		<!-- Local sites reached by IP address over Wi-Fi, such as http://192.168.1.189:8080. -->
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+		<key>NSExceptionDomains</key>
+		<dict>
+			<key>ddev.site</key>
+			<dict>
+				<key>NSIncludesSubdomains</key>
+				<true/>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+			<key>localhost</key>
+			<dict>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+		</dict>
+	</dict>
+</dict>
+</plist>

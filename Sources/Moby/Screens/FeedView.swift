@@ -1,0 +1,328 @@
+import MobyCore
+import SwiftUI
+
+/// The open site's recent posts. See specifications.md, "Feed".
+@MainActor
+@Observable
+final class FeedModel {
+    static let pageSize = 20
+    var posts: [Post] = []
+    var descriptionsAreHtml = false
+    /// The order the site shows a post's parts in, which the cards follow.
+    var postOrder = DisplayInfo.defaultOrder
+    /// What the site's module lacks that the app could use, for the update
+    /// notice, or nil when there's nothing to show or it was dismissed.
+    var updateNotice: [String]?
+    private var updateNoticeKey: String?
+    var refreshing = false
+    var loadingMore = false
+    var hasMore = false
+    var error: String?
+    var loggedOut = false
+    private var page = 0
+    /// Deleted posts, so a response already on its way can't add them back.
+    private var deletedIds = Set<Int64>()
+    private var reloadPage = false
+
+    func refresh(_ model: AppModel) async {
+        guard !refreshing else { return }
+        refreshing = true
+        await load(model, page: 0)
+    }
+
+    func loadMore(_ model: AppModel) async {
+        guard !loadingMore, !refreshing, hasMore else { return }
+        loadingMore = true
+        await load(model, page: page + 1)
+    }
+
+    private func load(_ model: AppModel, page: Int) async {
+        error = nil
+        do {
+            let discovery = try await model.requireDiscovery()
+            descriptionsAreHtml = discovery.description.html
+            postOrder = discovery.display.parts
+            showUpdateNotice(discovery.compatibility, model)
+            let result = try await model.api().listPosts(page: page, limit: Self.pageSize)
+            if page == 0 { posts = [] }
+            // Skip posts already shown, in case new posts shifted the pages.
+            let shown = Set(posts.map(\.id))
+            posts += result.posts.filter { !shown.contains($0.id) && !deletedIds.contains($0.id) }
+            self.page = page
+            hasMore = (page + 1) * result.limit < result.total
+        } catch let e as APIError where e.isUnauthorized {
+            if let id = model.currentId { model.forgetToken(id) }
+            loggedOut = true
+        } catch {
+            self.error = userMessage(for: error)
+        }
+        refreshing = false
+        loadingMore = false
+        if reloadPage {
+            reloadPage = false
+            await reloadLastPage(model)
+        }
+    }
+
+    /// Shows the update notice for a site that's behind, unless dismissed.
+    private func showUpdateNotice(_ compatibility: Compatibility, _ model: AppModel) {
+        guard case .behind(let siteVersion, let missing) = compatibility, !missing.isEmpty, let id = model.currentId else {
+            updateNotice = nil
+            return
+        }
+        // Dismissing lasts until the site or the app changes version.
+        let key = "\(siteVersion):\(ApiVersion.current)"
+        updateNoticeKey = key
+        updateNotice = model.settings(id).dismissedUpdateNotice == key ? nil : missing
+    }
+
+    func dismissUpdateNotice(_ model: AppModel) {
+        guard let id = model.currentId else { return }
+        var settings = model.settings(id)
+        settings.dismissedUpdateNotice = updateNoticeKey
+        model.setSettings(settings, for: id)
+        updateNotice = nil
+    }
+
+    /// Shows the changes to an edited post, keeping its place in the feed.
+    func reloadPost(_ model: AppModel, id: Int64) async {
+        guard let post = try? await model.api().getPost(id), let index = posts.firstIndex(where: { $0.id == id }) else { return }
+        posts[index] = post
+    }
+
+    /// Removes a deleted post. Later posts each move up one place on the
+    /// site, so the last page loaded is loaded again, so "Load more" doesn't
+    /// skip a post.
+    func removeDeleted(_ model: AppModel, id: Int64) async {
+        deletedIds.insert(id)
+        posts.removeAll { $0.id == id }
+        if loadingMore || refreshing { reloadPage = true } else { await reloadLastPage(model) }
+    }
+
+    private func reloadLastPage(_ model: AppModel) async {
+        guard hasMore else { return }
+        loadingMore = true
+        await load(model, page: page)
+    }
+}
+
+struct FeedView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(Router.self) private var router
+    @State private var feed = FeedModel()
+    @State private var confirmLogOut = false
+
+    var body: some View {
+        ScrollViewReader { scroller in
+            List {
+                if let missing = feed.updateNotice {
+                    UpdateNotice(missing: missing) { feed.dismissUpdateNotice(model) }
+                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(
+                            RoundedRectangle(cornerRadius: 12)
+                                .fill(Color(.secondarySystemBackground))
+                                .padding(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                        )
+                }
+                if feed.posts.isEmpty && !feed.refreshing {
+                    Text("No posts yet. Tap New post to share photos or videos.").foregroundStyle(.secondary)
+                }
+                ForEach(feed.posts) { post in
+                    Button { router.path.append(.post(post.id)) } label: {
+                        PostCard(post: post, descriptionIsHtml: feed.descriptionsAreHtml, order: feed.postOrder)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 16)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(
+                        RoundedRectangle(cornerRadius: 12)
+                            .fill(Color(.secondarySystemBackground))
+                            .padding(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                    )
+                    .id(post.id)
+                }
+                if feed.hasMore {
+                    Button(feed.loadingMore ? "Loading…" : "Load more") { Task { await feed.loadMore(model) } }
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .listStyle(.plain)
+            .refreshable { await feed.refresh(model) }
+            .onChange(of: router.postSaved) {
+                Task {
+                    await feed.refresh(model)
+                    if let first = feed.posts.first { scroller.scrollTo(first.id, anchor: .top) }
+                }
+            }
+        }
+        .contentMargins(.bottom, floatingActionsClearance, for: .scrollContent)
+        .overlay { if feed.refreshing && feed.posts.isEmpty { ProgressView() } }
+        .overlay(alignment: .bottomTrailing) {
+            FloatingPillButton(title: "New post", systemImage: "plus") { router.path.append(.editor(postId: nil)) }
+        }
+        .overlay(alignment: .bottom) { if let error = feed.error { Toast(text: error) { feed.error = nil } } }
+        // The back button on the screens after this one reads "Site", which
+        // is short, while the bar shows the site's name.
+        .navigationTitle("Site")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Text(model.currentSite?.displayName ?? "Posts").font(.headline).lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button { if let id = model.currentId { router.path.append(.settings(siteId: id)) } } label: { Image(systemName: "gearshape") }
+                    .accessibilityLabel("Settings")
+                Button { confirmLogOut = true } label: { Image(systemName: "rectangle.portrait.and.arrow.right") }
+                    .accessibilityLabel("Log out")
+            }
+        }
+        .alert("Log out of \(model.currentSite?.displayName ?? "this site")?", isPresented: $confirmLogOut) {
+            Button("Log out") {
+                Task {
+                    if let site = model.currentSite { await model.logOut(site) }
+                    router.backToSites()
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .task { if feed.posts.isEmpty { await feed.refresh(model) } }
+        .onChange(of: feed.loggedOut) { if feed.loggedOut { router.backToSites() } }
+        .onChange(of: router.postEdited?.version) {
+            if let id = router.postEdited?.id { Task { await feed.reloadPost(model, id: id) } }
+        }
+        .onChange(of: router.postDeleted) {
+            if let id = router.postDeleted {
+                router.postDeleted = nil
+                Task { await feed.removeDeleted(model, id: id) }
+            }
+        }
+    }
+}
+
+/// A post in the feed. Its date, photos and videos, description and location
+/// are shown in `order`, the order the site shows them in.
+struct PostCard: View {
+    let post: Post
+    let descriptionIsHtml: Bool
+    let order: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(order, id: \.self) { part in
+                switch part {
+                case "date":
+                    HStack {
+                        Text(IsoDates.display(post.date)).font(.subheadline.weight(.medium))
+                        Spacer()
+                        if post.isDraft {
+                            Text("Draft").font(.caption).padding(.horizontal, 8).padding(.vertical, 4)
+                                .overlay(Capsule().stroke(.secondary))
+                        }
+                    }
+                case "location":
+                    if let name = post.location?.name {
+                        HStack(spacing: 3) {
+                            LocationMarker()
+                            Text(name).lineLimit(1)
+                        }
+                        .font(.caption)
+                    }
+                case "description":
+                    let text = HtmlText.toPlainText(post.description, isHtml: descriptionIsHtml)
+                    if !text.isEmpty { Text(text).lineLimit(8) }
+                case "media":
+                    if !post.media.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) { ForEach(post.media) { MediaThumbnail(media: $0) } }
+                        }
+                    }
+                default:
+                    EmptyView()
+                }
+            }
+        }
+        // 16 points inside the card, like the Android app's.
+        .padding(.vertical, 16)
+        .contentShape(Rectangle())
+    }
+}
+
+struct MediaThumbnail: View {
+    let media: Media
+
+    var body: some View {
+        ZStack {
+            Rectangle().fill(Color(.secondarySystemBackground))
+            // Without a thumbnail, remote videos aren't downloaded to show a frame.
+            if let url = URL(string: media.thumbnail?.url ?? (media.isVideo ? "" : media.url)) {
+                AsyncImage(url: url) { $0.resizable().scaledToFill() } placeholder: { EmptyView() }
+                    .accessibilityLabel(media.alt)
+            }
+            if media.isVideo {
+                VStack(spacing: 2) {
+                    Image(systemName: "play.fill").font(.title)
+                        .foregroundStyle(media.thumbnail != nil ? .white : .primary)
+                        .padding(8)
+                        .background(media.thumbnail != nil ? Color.black.opacity(0.4) : .clear, in: Circle())
+                        .accessibilityLabel("Video")
+                    if let duration = media.duration {
+                        Text(formatDuration(duration)).font(.caption).foregroundStyle(media.thumbnail != nil ? .white : .primary)
+                    }
+                }
+            }
+        }
+        .frame(width: 120, height: 120)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+func formatDuration(_ seconds: Double) -> String {
+    let total = Int(seconds)
+    return String(format: "%d:%02d", total / 60, total % 60)
+}
+
+/// A temporary message at the bottom of the screen, like Android's snackbar.
+struct Toast: View {
+    let text: String
+    let onDismiss: () -> Void
+
+    var body: some View {
+        Text(text)
+            .padding()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.thickMaterial, in: RoundedRectangle(cornerRadius: 12))
+            .padding()
+            .task {
+                UIAccessibility.post(notification: .announcement, argument: text)
+                try? await Task.sleep(for: .seconds(4))
+                onDismiss()
+            }
+            .onTapGesture(perform: onDismiss)
+    }
+}
+
+/// Tells the user the site's module is older than the app, and what updating
+/// it would add. Users can't update the site themselves, so it points them to
+/// the administrator.
+struct UpdateNotice: View {
+    let missing: [String]
+    let onDismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("This site's Moby module is out of date.").font(.subheadline.weight(.semibold))
+            Text("Ask the site's administrator to update it to use: \(missing.joined(separator: ", ")).")
+                .font(.subheadline)
+            HStack {
+                Spacer()
+                Button("Dismiss", action: onDismiss).buttonStyle(.borderless).touchTarget()
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 16)
+        .accessibilityIdentifier("updateNotice")
+    }
+}
