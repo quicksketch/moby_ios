@@ -113,18 +113,27 @@ enum VideoCompressor {
     /// Copies samples from a reader output to a writer input until done.
     private static func pump(_ output: AVAssetReaderTrackOutput, into input: AVAssetWriterInput, on queue: DispatchQueue,
                              onSample: @escaping (CMTime) -> Void) async {
+        let track = Track(output: output, input: input)
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            input.requestMediaDataWhenReady(on: queue) {
-                while input.isReadyForMoreMediaData {
-                    guard let sample = output.copyNextSampleBuffer() else {
-                        input.markAsFinished()
+            track.input.requestMediaDataWhenReady(on: queue) {
+                while track.input.isReadyForMoreMediaData {
+                    guard let sample = track.output.copyNextSampleBuffer() else {
+                        track.input.markAsFinished()
                         continuation.resume()
                         return
                     }
                     onSample(CMSampleBufferGetPresentationTimeStamp(sample))
-                    input.append(sample)
+                    track.input.append(sample)
                 }
             }
         }
+    }
+
+    /// A reader output and writer input, for passing to AVFoundation's
+    /// callback. Neither is Sendable, but after `pump` hands them over they
+    /// are only used in that callback, which runs on one serial queue.
+    private struct Track: @unchecked Sendable {
+        let output: AVAssetReaderTrackOutput
+        let input: AVAssetWriterInput
     }
 }

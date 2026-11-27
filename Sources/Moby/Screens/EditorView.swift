@@ -156,21 +156,7 @@ private struct EditorForm: View {
     private var mediaSection: some View {
         Section {
             if !editor.media.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(Array(editor.media.enumerated()), id: \.element.id) { index, item in
-                            MediaTile(item: item, onRemove: { editor.remove(item) }, onRetry: { editor.retry(item) },
-                                      onAlt: { altItem = item }, onView: { viewItem = item })
-                                .contextMenu {
-                                    if index > 0 { Button("Move earlier") { editor.move(item, by: -1) } }
-                                    if index < editor.media.count - 1 { Button("Move later") { editor.move(item, by: 1) } }
-                                }
-                                .accessibilityAction(named: "Move earlier") { editor.move(item, by: -1) }
-                                .accessibilityAction(named: "Move later") { editor.move(item, by: 1) }
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
+                MediaRow(editor: editor, onAlt: { altItem = $0 }, onView: { viewItem = $0 })
             }
             if editor.maxMedia > 0 {
                 PhotosPicker(selection: $picked, maxSelectionCount: max(1, editor.maxMedia - editor.media.count),
@@ -188,7 +174,7 @@ private struct EditorForm: View {
         } footer: {
             // Below the box, like the Tags hint, so it reads as a description.
             if editor.maxMedia > 0 {
-                Text("\(editor.media.count) of \(editor.maxMedia)." + (editor.media.count > 1 ? " Touch and hold an item to move it." : ""))
+                Text("\(editor.media.count) of \(editor.maxMedia)." + (editor.media.count > 1 ? " Touch and hold an item to drag it into place." : ""))
             }
         }
     }
@@ -271,6 +257,213 @@ private struct EditorForm: View {
                 Button("Clear") { editor.clearLocation() }.font(.subheadline).textCase(nil)
             }
         }
+    }
+}
+
+/// The media tiles, in a row that scrolls sideways. Touch and hold a tile to
+/// lift it, then drag it into place: it follows the finger, swaps with a tile
+/// once its middle passes that tile's, and dragging near either end scrolls
+/// the row. See SPECIFICATIONS.md, "Reordering".
+///
+/// This is a custom gesture rather than system drag and drop, which lifts the
+/// whole form row instead of the tile. The lifted tile is drawn above the row,
+/// placed only by the finger, and its place in the row is left empty for the
+/// other tiles to move around; drawing it in the row, offset from its place,
+/// jitters each time the place moves.
+private struct MediaRow: View {
+    let editor: EditorModel
+    let onAlt: (EditorMedia) -> Void
+    let onView: (EditorMedia) -> Void
+
+    private static let space = "mediaRow"
+    /// How close to either end of the row, in points, dragging scrolls it.
+    private static let edge: CGFloat = 44
+
+    /// The item being dragged.
+    private struct Drag {
+        let item: EditorMedia
+        /// Where the tile's top edge is in the row. It and the item are kept
+        /// from when the tile lifts, so the lifted tile is never redrawn from
+        /// the row's measurements, which briefly lose the tile as it moves.
+        let top: CGFloat
+        var id: UUID { item.id }
+        /// Where the lifted tile's leading edge is in the row.
+        var left: CGFloat
+        /// Where the finger is on the tile, and in the row. Nil from the
+        /// moment the tile lifts until the finger first moves.
+        var grab: CGFloat?
+        var x: CGFloat?
+    }
+
+    /// A dropped tile, moving from where it was let go into its place.
+    private struct Settle: Equatable {
+        let id: UUID
+        var offset: CGFloat
+    }
+
+    @State private var drag: Drag?
+    @State private var settle: Settle?
+    /// Each tile's frame in the row, which moves as the row scrolls.
+    @State private var frames: [UUID: CGRect] = [:]
+    @State private var width: CGFloat = 0
+    /// Set after a move until the new frames are measured, so a move isn't
+    /// judged against the old layout.
+    @State private var awaitingLayout = false
+    @State private var scrolling: Task<Void, Never>?
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(editor.media) { item in
+                        tile(item, proxy: proxy)
+                    }
+                }
+                .padding(.vertical, 4)
+                // Animated here rather than with withAnimation, which also
+                // animates the form row and briefly hides the lifted tile.
+                .animation(.snappy, value: editor.media.map(\.id))
+            }
+            .scrollDisabled(drag != nil)
+            .coordinateSpace(.named(Self.space))
+            .overlay(alignment: .topLeading) { lifted }
+            .background(GeometryReader { geometry in
+                Color.clear.onAppear { width = geometry.size.width }
+                    .onChange(of: geometry.size.width) { width = geometry.size.width }
+            })
+            .onPreferenceChange(TileFrames.self) { new in
+                frames = new
+                awaitingLayout = false
+                reorder()
+            }
+        }
+    }
+
+    private func tile(_ item: EditorMedia, proxy: ScrollViewProxy) -> some View {
+        let dragged = drag?.id == item.id
+        return MediaTile(item: item, onRemove: { editor.remove(item) }, onRetry: { editor.retry(item) },
+                         onAlt: { onAlt(item) }, onView: { onView(item) })
+            .background(GeometryReader { geometry in
+                Color.clear.preference(key: TileFrames.self, value: [item.id: geometry.frame(in: .named(Self.space))])
+            })
+            // Its place in the row, while it's drawn lifted above it.
+            .opacity(dragged ? 0 : 1)
+            // Once dropped, it moves from where it was let go into its place.
+            .offset(x: settle?.id == item.id ? settle?.offset ?? 0 : 0)
+            .zIndex(settle?.id == item.id ? 1 : 0)
+            .animation(.snappy(duration: 0.25), value: settle)
+            .gesture(reorderGesture(item, proxy: proxy))
+            .id(item.id)
+            .accessibilityAction(named: "Move earlier") { editor.move(item, by: -1) }
+            .accessibilityAction(named: "Move later") { editor.move(item, by: 1) }
+    }
+
+    /// The tile being dragged, raised above the row.
+    @ViewBuilder private var lifted: some View {
+        if let drag {
+            MediaTile(item: drag.item, onRemove: {}, onRetry: {}, onAlt: {}, onView: {})
+                .scaleEffect(1.06)
+                .shadow(color: .black.opacity(0.4), radius: 12, y: 6)
+                .offset(x: drag.left, y: drag.top)
+                // Appears and disappears at once, rather than fading.
+                .transition(.identity)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private func reorderGesture(_ item: EditorMedia, proxy: ScrollViewProxy) -> some Gesture {
+        LongPressGesture(minimumDuration: 0.4)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.space)))
+            .onChanged { value in
+                guard case .second(true, let moved) = value, editor.media.count > 1 else { return }
+                if drag == nil, let frame = frames[item.id] {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    drag = Drag(item: item, top: frame.minY, left: frame.minX)
+                }
+                guard let moved, var current = drag, current.id == item.id else { return }
+                if current.grab == nil, let frame = frames[item.id] {
+                    current.grab = moved.startLocation.x - frame.minX
+                }
+                current.x = moved.location.x
+                current.left = moved.location.x - (current.grab ?? 0)
+                drag = current
+                reorder()
+                autoscroll(proxy)
+            }
+            .onEnded { _ in
+                scrolling?.cancel()
+                scrolling = nil
+                guard let current = drag, current.id == item.id else { return }
+                // Shows the tile in the row where it was let go, at once, then
+                // animates it into its place. Animating the lifted tile there
+                // instead hides it for a moment first.
+                let start = current.left - (frames[item.id]?.minX ?? current.left)
+                var instant = Transaction()
+                instant.disablesAnimations = true
+                withTransaction(instant) {
+                    drag = nil
+                    settle = Settle(id: item.id, offset: start)
+                }
+                Task {
+                    try? await Task.sleep(for: .milliseconds(16))
+                    guard settle?.id == item.id else { return }
+                    settle?.offset = 0
+                    try? await Task.sleep(for: .milliseconds(300))
+                    if settle?.id == item.id { settle = nil }
+                }
+            }
+    }
+
+    /// Swaps the dragged tile with its neighbour once its middle passes the
+    /// neighbour's.
+    private func reorder() {
+        guard !awaitingLayout, let drag, drag.grab != nil,
+              let index = editor.media.firstIndex(where: { $0.id == drag.id }),
+              let frame = frames[drag.id] else { return }
+        let middle = drag.left + frame.width / 2
+        var step = 0
+        if index + 1 < editor.media.count, let next = frames[editor.media[index + 1].id], middle > next.midX {
+            step = 1
+        } else if index > 0, let previous = frames[editor.media[index - 1].id], middle < previous.midX {
+            step = -1
+        }
+        guard step != 0 else { return }
+        awaitingLayout = true
+        editor.move(editor.media[index], by: step)
+    }
+
+    /// While the finger is near either end, scrolls the row a tile at a time.
+    private func autoscroll(_ proxy: ScrollViewProxy) {
+        guard scrolling == nil, direction() != 0 else { return }
+        scrolling = Task { @MainActor in
+            while !Task.isCancelled, drag != nil, case let direction = direction(), direction != 0 {
+                // The next tile that's partly out of view, past that end.
+                let others = editor.media.filter { $0.id != drag?.id }
+                let target = direction > 0
+                    ? others.first { (frames[$0.id]?.maxX ?? 0) > width + 1 }
+                    : others.last { (frames[$0.id]?.minX ?? 0) < -1 }
+                guard let target else { break }
+                proxy.scrollTo(target.id, anchor: direction > 0 ? .trailing : .leading)
+                try? await Task.sleep(for: .milliseconds(350))
+            }
+            scrolling = nil
+        }
+    }
+
+    /// 1 when the finger is near the trailing end, -1 near the leading end.
+    private func direction() -> Int {
+        guard let x = drag?.x, width > 0 else { return 0 }
+        if x > width - Self.edge { return 1 }
+        if x < Self.edge { return -1 }
+        return 0
+    }
+}
+
+private struct TileFrames: PreferenceKey {
+    static let defaultValue: [UUID: CGRect] = [:]
+    static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
+        value.merge(nextValue()) { $1 }
     }
 }
 
