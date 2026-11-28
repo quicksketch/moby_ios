@@ -12,7 +12,8 @@ public struct Discovery: Decodable, Sendable {
     public var module: ModuleInfo?
     public var site: SiteInfo
     public var setupIssues: [SetupIssue]
-    public var auth: AuthInfo?
+    /// Every mechanism the app can log in with, the default first.
+    public var authMechanisms: [AuthInfo]
     public var limits: Limits
     public var media: MediaTypes
     public var description: DescriptionInfo
@@ -21,7 +22,7 @@ public struct Discovery: Decodable, Sendable {
     public var display: DisplayInfo
 
     enum CodingKeys: String, CodingKey {
-        case apiVersion = "api_version", apiMinVersion = "api_min_version", module, site, setupIssues = "setup_issues", auth, limits, media, description, features, display
+        case apiVersion = "api_version", apiMinVersion = "api_min_version", module, site, setupIssues = "setup_issues", authMechanisms = "auth_mechanisms", limits, media, description, features, display
     }
 
     public init(from decoder: Decoder) throws {
@@ -32,7 +33,7 @@ public struct Discovery: Decodable, Sendable {
         module = try c.decodeIfPresent(ModuleInfo.self, forKey: .module)
         site = try c.decode(SiteInfo.self, forKey: .site)
         setupIssues = try c.decodeIfPresent([SetupIssue].self, forKey: .setupIssues) ?? []
-        auth = try c.decodeIfPresent(AuthInfo.self, forKey: .auth)
+        authMechanisms = try c.decodeIfPresent([AuthInfo].self, forKey: .authMechanisms) ?? []
         limits = try c.decode(Limits.self, forKey: .limits)
         media = try c.decode(MediaTypes.self, forKey: .media)
         description = try c.decodeIfPresent(DescriptionInfo.self, forKey: .description) ?? DescriptionInfo()
@@ -42,7 +43,7 @@ public struct Discovery: Decodable, Sendable {
 
     /// Whether the app can log in to and post to the site.
     /// A site without a content type lists the `not_configured` error.
-    public var isUsable: Bool { auth != nil && !setupIssues.contains { $0.isError } }
+    public var isUsable: Bool { !authMechanisms.isEmpty && !setupIssues.contains { $0.isError } }
 }
 
 /// The API versions a site serves: the newest it implements, and the oldest it
@@ -83,8 +84,14 @@ public struct AuthInfo: Decodable, Sendable {
     public var label: String
     public var fields: [AuthField]
     public var passwordResetUrl: String?
+    /// A sentence to show above the fields.
+    public var description: String?
+    /// The submit button's label. The app uses "Log in" without one.
+    public var submitLabel: String?
 
-    enum CodingKeys: String, CodingKey { case mechanism, label, fields, passwordResetUrl = "password_reset_url" }
+    enum CodingKeys: String, CodingKey {
+        case mechanism, label, fields, passwordResetUrl = "password_reset_url", description, submitLabel = "submit_label"
+    }
 }
 
 public struct AuthField: Decodable, Sendable, Hashable {
@@ -92,8 +99,10 @@ public struct AuthField: Decodable, Sendable, Hashable {
     public var label: String
     public var type: String
     public var required: Bool
+    /// Example text shown in the empty field, such as "name@example.com".
+    public var placeholder: String?
 
-    enum CodingKeys: String, CodingKey { case name, label, type, required }
+    enum CodingKeys: String, CodingKey { case name, label, type, required, placeholder }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -101,6 +110,7 @@ public struct AuthField: Decodable, Sendable, Hashable {
         label = try c.decode(String.self, forKey: .label)
         type = try c.decode(String.self, forKey: .type)
         required = try c.decodeIfPresent(Bool.self, forKey: .required) ?? true
+        placeholder = try c.decodeIfPresent(String.self, forKey: .placeholder)
     }
 }
 
@@ -159,15 +169,21 @@ public struct ThumbnailInfo: Decodable, Sendable {
 public struct DescriptionInfo: Decodable, Sendable {
     public var format: String?
     public var html: Bool
-    public init(format: String? = nil, html: Bool = false) {
+    /// The formatting tags the site keeps. See SPECIFICATIONS.md section 8.
+    public var tags: [String]
+    public init(format: String? = nil, html: Bool = false, tags: [String] = []) {
         self.format = format
         self.html = html
+        self.tags = tags
     }
-    enum CodingKeys: String, CodingKey { case format, html }
+    /// The site's formatting, none unless descriptions are HTML.
+    public var richTags: RichTags { RichTags(html ? tags : []) }
+    enum CodingKeys: String, CodingKey { case format, html, tags }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         format = try c.decodeIfPresent(String.self, forKey: .format)
         html = try c.decodeIfPresent(Bool.self, forKey: .html) ?? false
+        tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
     }
 }
 
@@ -220,6 +236,47 @@ public struct TokenResponse: Decodable, Sendable {
     public var tokenType: String
     public var user: User
     enum CodingKeys: String, CodingKey { case token, tokenType = "token_type", user }
+}
+
+/// The answer to a login request: a token, or a login waiting for the user.
+public enum LoginResult: Decodable, Sendable {
+    case loggedIn(TokenResponse)
+    case step(LoginStep)
+
+    enum CodingKeys: String, CodingKey { case step }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let step = try c.decodeIfPresent(LoginStep.self, forKey: .step) {
+            self = .step(step)
+        } else {
+            self = .loggedIn(try TokenResponse(from: decoder))
+        }
+    }
+}
+
+/// The next form of a login with more than one step, such as for an emailed
+/// code. The app sends its fields with `requestId`. See "Login steps" in
+/// API.md.
+public struct LoginStep: Decodable, Sendable, Equatable {
+    /// A secret: anyone with it can continue the login. Kept only in memory.
+    public var requestId: String
+    /// The step's heading, or nil for the usual one.
+    public var title: String?
+    public var description: String?
+    public var submitLabel: String
+    public var fields: [AuthField]
+
+    enum CodingKeys: String, CodingKey { case requestId = "request_id", title, description, submitLabel = "submit_label", fields }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        requestId = try c.decode(String.self, forKey: .requestId)
+        title = try c.decodeIfPresent(String.self, forKey: .title)
+        description = try c.decodeIfPresent(String.self, forKey: .description)
+        submitLabel = try c.decodeIfPresent(String.self, forKey: .submitLabel) ?? "Continue"
+        fields = try c.decodeIfPresent([AuthField].self, forKey: .fields) ?? []
+    }
 }
 
 public struct User: Decodable, Sendable {
@@ -372,6 +429,7 @@ struct ErrorBody: Decodable {
         var code: String
         var message: String
         var field: String?
+        var restart: Bool?
     }
     var error: Detail
 }
@@ -382,6 +440,8 @@ public struct APIError: Error, LocalizedError, Sendable {
     public var code: String
     public var message: String
     public var field: String?
+    /// During a login, whether it must start again from the first form.
+    public var restart = false
     public var errorDescription: String? { message }
     public var isUnauthorized: Bool { status == 401 }
 }

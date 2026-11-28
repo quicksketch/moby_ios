@@ -53,8 +53,16 @@ public struct MobyAPI: Sendable {
 
     public func discover() async throws -> Discovery { try await get("/meta") }
 
-    public func login(credentials: [String: String], deviceName: String) async throws -> TokenResponse {
+    /// Logs in with a mechanism's credentials, or sends a later step of a
+    /// login. Some mechanisms answer with another step instead of a token.
+    ///
+    /// - Parameters:
+    ///   - mechanism: The mechanism's name, from `Discovery.authMechanisms`.
+    ///   - requestId: For a later step, its `LoginStep.requestId`.
+    public func login(mechanism: String, credentials: [String: String], deviceName: String, requestId: String? = nil) async throws -> LoginResult {
         var body: [String: Any] = credentials
+        body["mechanism"] = mechanism
+        if let requestId { body["request_id"] = requestId }
         body["device_name"] = deviceName
         return try await send("POST", "/auth/token", json: body)
     }
@@ -143,7 +151,8 @@ public struct MobyAPI: Sendable {
     private func check(_ data: Data, _ response: HTTPURLResponse) throws {
         guard !(200..<300).contains(response.statusCode) else { return }
         if let body = try? JSONDecoder().decode(ErrorBody.self, from: data) {
-            throw APIError(status: response.statusCode, code: body.error.code, message: body.error.message, field: body.error.field)
+            throw APIError(status: response.statusCode, code: body.error.code, message: body.error.message, field: body.error.field,
+                           restart: body.error.restart ?? false)
         }
         throw APIError(status: response.statusCode, code: "http_\(response.statusCode)",
                        message: "The site returned an unexpected error (\(response.statusCode)).")
@@ -167,7 +176,9 @@ enum Multipart {
     /// Writes a multipart/form-data body to a file, copying the upload in
     /// chunks so large videos are never held in memory.
     static func write(to url: URL, boundary: String, file: UploadFile, alt: String?, thumbnail: ThumbnailImage?) throws {
-        FileManager.default.createFile(atPath: url.path, contents: nil)
+        guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: url.path])
+        }
         let out = try FileHandle(forWritingTo: url)
         defer { try? out.close() }
         func text(_ s: String) throws { try out.write(contentsOf: Data(s.utf8)) }

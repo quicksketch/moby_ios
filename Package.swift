@@ -10,7 +10,8 @@ var targets: [Target] = [
     // The API client, models and text rules. Foundation only, so its tests
     // run on Linux.
     .target(name: "MobyCore"),
-    .testTarget(name: "MobyCoreTests", dependencies: ["MobyCore"]),
+    // Fixtures/ holds the shared cases from moby_docs, read from disk.
+    .testTarget(name: "MobyCoreTests", dependencies: ["MobyCore"], exclude: ["Fixtures"]),
 ]
 var products: [Product] = []
 if !coreOnly {

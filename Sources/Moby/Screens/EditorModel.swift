@@ -59,9 +59,16 @@ final class EditorModel {
     /// The API property an error applies to, such as "location.latitude".
     var errorField: String?
 
+    /// The description's text, without formatting. Hashtags are found in it.
     var description = ""
-    /// Whether the description contains markup and is edited as HTML.
-    var descriptionIsRaw = false
+    /// How the description is edited. See SPECIFICATIONS.md section 8.
+    enum DescriptionMode { case plain, formatted, raw }
+    var descriptionMode = DescriptionMode.plain
+    /// The description with its formatting, in formatted mode.
+    var richDescription = RichDocument()
+    /// Whether the description contains markup the editor can't show, so it
+    /// is edited as HTML.
+    var descriptionIsRaw: Bool { descriptionMode == .raw }
     var date = Date()
     var locationName = ""
     var latitude = ""
@@ -91,6 +98,12 @@ final class EditorModel {
     }
 
     var isEditing: Bool { postId != nil }
+
+    /// Called as the formatted description changes.
+    func setRichDescription(_ document: RichDocument) {
+        richDescription = document
+        description = document.plainText
+    }
     var hashtags: [String] { Hashtags.find(description) }
     var maxMedia: Int { discovery?.limits.maxMediaPerPost ?? 0 }
     var maxTags: Int { discovery?.limits.maxTagsPerPost ?? 0 }
@@ -100,7 +113,9 @@ final class EditorModel {
         loading = true
         loadError = nil
         do {
-            discovery = try await model.requireDiscovery()
+            let discovery = try await model.requireDiscovery()
+            self.discovery = discovery
+            descriptionMode = discovery.description.richTags.offersFormatting ? .formatted : .plain
             canPublish = try await model.requireUser().permissions.publish
             if let postId { try await loadPost(postId) }
         } catch {
@@ -111,9 +126,19 @@ final class EditorModel {
 
     private func loadPost(_ id: Int64) async throws {
         let post = try await model.api().getPost(id)
-        let editable = HtmlText.toEditable(post.description, isHtml: discovery?.description.html == true)
-        description = editable.text
-        descriptionIsRaw = editable.raw
+        let info = discovery?.description ?? DescriptionInfo()
+        if descriptionMode == .formatted {
+            if let document = RichText.editable(post.description, tags: info.richTags) {
+                setRichDescription(document)
+            } else {
+                descriptionMode = .raw
+                description = post.description
+            }
+        } else {
+            let editable = HtmlText.toEditable(post.description, isHtml: info.html)
+            description = editable.text
+            descriptionMode = editable.raw ? .raw : .plain
+        }
         date = IsoDates.parse(post.date) ?? date
         locationName = post.location?.name ?? ""
         latitude = post.location?.latitude.map { String($0) } ?? ""
@@ -374,7 +399,9 @@ final class EditorModel {
             if error != nil { return false }
         }
         let draft = PostDraft(
-            description: HtmlText.fromEditable(description.trimmingCharacters(in: .whitespacesAndNewlines), raw: descriptionIsRaw, isHtml: discovery.description.html),
+            description: descriptionMode == .formatted
+                ? RichText.write(richDescription, tags: discovery.description.richTags)
+                : HtmlText.fromEditable(description.trimmingCharacters(in: .whitespacesAndNewlines), raw: descriptionIsRaw, isHtml: discovery.description.html),
             date: IsoDates.format(date),
             location: location.name != nil || location.latitude != nil ? location : nil,
             media: media.compactMap { item in item.media.map { PostMediaItem(id: $0.id, alt: item.alt.trimmingCharacters(in: .whitespacesAndNewlines)) } },

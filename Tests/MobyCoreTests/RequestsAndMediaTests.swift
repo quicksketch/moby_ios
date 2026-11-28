@@ -90,7 +90,21 @@ final class MediaRulesTests: XCTestCase {
         XCTAssertEqual(d.limits.maxTagsPerPost, 50)
         XCTAssertFalse(d.features.tags)
         XCTAssertFalse(d.description.html)
+        XCTAssertEqual(d.description.tags, [])
         XCTAssertFalse(d.isUsable, "No auth mechanism")
+    }
+    func testDescriptionTags() throws {
+        let json = """
+        {"api_version":1,"site":{"name":"S","url":"https://s"},
+         "limits":{"max_upload_size":1000,"max_media_per_post":4},
+         "media":{"image":{"extensions":["jpg"],"max_size":800},"video":{"extensions":[],"max_size":5000}},
+         "description":{"format":"filtered_html","html":true,"tags":["p","strong","a"]}}
+        """
+        let d = try JSONDecoder().decode(Discovery.self, from: Data(json.utf8))
+        XCTAssertEqual(d.description.tags, ["p", "strong", "a"])
+        XCTAssertEqual(d.description.richTags.styles, [.bold])
+        let plain = DescriptionInfo(html: false, tags: ["strong"])
+        XCTAssertFalse(plain.richTags.offersFormatting, "No formatting unless descriptions are HTML")
     }
     func testDisplayOrder() throws {
         XCTAssertEqual(try discovery().display.parts, ["date", "media", "description", "location"], "Older sites get the default")
@@ -140,8 +154,86 @@ final class MobyAPITests: XCTestCase {
             XCTAssertEqual(error.code, "validation_failed")
             XCTAssertEqual(error.field, "description")
         }
-        XCTAssertEqual(transport.requests[0].url?.absoluteString, "https://example.com/api/moby/posts/5?api=1")
+        XCTAssertEqual(transport.requests[0].url?.absoluteString, "https://example.com/api/moby/posts/5?api=2")
         XCTAssertEqual(transport.requests[0].value(forHTTPHeaderField: "Authorization"), "Bearer t0k")
+    }
+    func testParsesAuthMechanisms() throws {
+        let json = """
+        {"api_version":2,"site":{"name":"S","url":"u"},
+         "auth_mechanisms":[
+          {"mechanism":"password","label":"Username and password","description":null,"submit_label":"Log in","fields":[]},
+          {"mechanism":"email","label":"Email a login link","description":"We'll email you a link.","submit_label":"Email me a login link",
+           "fields":[{"name":"email","label":"Email address","type":"email","required":true,"placeholder":"name@example.com"}]}],
+         "limits":{"max_upload_size":1,"max_media_per_post":1},
+         "media":{"image":{"extensions":[],"max_size":1},"video":{"extensions":[],"max_size":1}}}
+        """
+        let d = try JSONDecoder().decode(Discovery.self, from: Data(json.utf8))
+        XCTAssertEqual(d.authMechanisms.map(\.mechanism), ["password", "email"])
+        XCTAssertEqual(d.authMechanisms[1].submitLabel, "Email me a login link")
+        XCTAssertEqual(d.authMechanisms[1].description, "We'll email you a link.")
+        XCTAssertNil(d.authMechanisms[0].description)
+        XCTAssertEqual(d.authMechanisms[1].fields[0].placeholder, "name@example.com")
+        XCTAssertTrue(d.isUsable)
+    }
+    func testSitesWithoutAuthMechanismsAreNotUsable() throws {
+        let json = """
+        {"site":{"name":"S","url":"u"},
+         "limits":{"max_upload_size":1,"max_media_per_post":1},
+         "media":{"image":{"extensions":[],"max_size":1},"video":{"extensions":[],"max_size":1}}}
+        """
+        let d = try JSONDecoder().decode(Discovery.self, from: Data(json.utf8))
+        XCTAssertTrue(d.authMechanisms.isEmpty)
+        XCTAssertFalse(d.isUsable)
+    }
+    func testStartsAndContinuesALoginWithSteps() async throws {
+        let transport = FakeTransport()
+        transport.replies = [
+            (202, #"{"step":{"request_id":"req_1","title":"Check your email","description":"Enter the code.","submit_label":"Log in","fields":[{"name":"code","label":"6-digit code","type":"number","required":true,"placeholder":null}],"expires_in":900}}"#),
+            (201, #"{"token":"moby_abc","token_type":"Bearer","user":{"id":1,"name":"nate","url":"u","permissions":{"create":true,"publish":true}}}"#),
+        ]
+        let api = MobyAPI(siteURL: "https://e.com", transport: transport)
+        guard case .step(let step) = try await api.login(mechanism: "email", credentials: ["email": "nate@example.com"], deviceName: "iPhone") else {
+            return XCTFail("Expected a login step")
+        }
+        XCTAssertEqual(step.requestId, "req_1")
+        XCTAssertEqual(step.title, "Check your email")
+        XCTAssertEqual(step.description, "Enter the code.")
+        XCTAssertEqual(step.submitLabel, "Log in")
+        XCTAssertEqual(step.fields.map(\.type), ["number"])
+        let started = try JSONSerialization.jsonObject(with: transport.requests[0].httpBody!) as? [String: String]
+        XCTAssertEqual(started, ["mechanism": "email", "email": "nate@example.com", "device_name": "iPhone"])
+
+        guard case .loggedIn(let response) = try await api.login(mechanism: "email", credentials: ["code": "012345"], deviceName: "iPhone", requestId: step.requestId) else {
+            return XCTFail("Expected a token")
+        }
+        XCTAssertEqual(response.token, "moby_abc")
+        XCTAssertEqual(transport.requests[1].url?.absoluteString, "https://e.com/api/moby/auth/token?api=2")
+        let sent = try JSONSerialization.jsonObject(with: transport.requests[1].httpBody!) as? [String: String]
+        XCTAssertEqual(sent, ["mechanism": "email", "request_id": "req_1", "code": "012345", "device_name": "iPhone"])
+    }
+    func testRestartingErrorsSayToStartOver() async throws {
+        let transport = FakeTransport()
+        transport.replies = [
+            (401, #"{"error":{"code":"too_many_attempts","message":"Invalid email code. Please log in again.","field":"code","restart":true}}"#),
+            (401, #"{"error":{"code":"invalid_code","message":"That code isn't right.","field":"code"}}"#),
+        ]
+        let api = MobyAPI(siteURL: "https://e.com", transport: transport)
+        for expected in [true, false] {
+            do {
+                _ = try await api.login(mechanism: "email", credentials: ["code": "000000"], deviceName: "d", requestId: "req_1")
+                XCTFail("Expected an error")
+            } catch let error as APIError {
+                XCTAssertEqual(error.restart, expected)
+                XCTAssertEqual(error.field, "code")
+            }
+        }
+    }
+    func testLoginSendsTheMechanism() async throws {
+        let transport = FakeTransport()
+        transport.replies = [(201, #"{"token":"t","token_type":"Bearer","user":{"id":1,"name":"n","url":"u","permissions":{"create":true,"publish":true}}}"#)]
+        _ = try await MobyAPI(siteURL: "https://e.com", transport: transport).login(mechanism: "password", credentials: ["username": "n"], deviceName: "d")
+        let body = try JSONSerialization.jsonObject(with: transport.requests[0].httpBody!) as? [String: String]
+        XCTAssertEqual(body, ["mechanism": "password", "username": "n", "device_name": "d"])
     }
     func testUnexpectedErrorsGetAGenericMessage() async throws {
         let transport = FakeTransport()
@@ -157,7 +249,7 @@ final class MobyAPITests: XCTestCase {
         transport.replies = [(200, #"{"tags":["Rock & Roll"]}"#)]
         let tags = try await MobyAPI(siteURL: "https://e.com", transport: transport).suggestTags("rock & r")
         XCTAssertEqual(tags, ["Rock & Roll"])
-        XCTAssertEqual(transport.requests[0].url?.absoluteString, "https://e.com/api/moby/tags?search=rock%20%26%20r&limit=8&api=1")
+        XCTAssertEqual(transport.requests[0].url?.absoluteString, "https://e.com/api/moby/tags?search=rock%20%26%20r&limit=8&api=2")
     }
     func testDiscoversFromMeta() async throws {
         let transport = FakeTransport()
@@ -167,7 +259,7 @@ final class MobyAPITests: XCTestCase {
          "media":{"image":{"extensions":["jpg"],"max_size":1000},"video":{"extensions":["mp4"],"max_size":2000}}}
         """)]
         let discovery = try await MobyAPI(siteURL: "https://e.com", transport: transport).discover()
-        XCTAssertEqual(transport.requests[0].url?.absoluteString, "https://e.com/api/moby/meta?api=1")
+        XCTAssertEqual(transport.requests[0].url?.absoluteString, "https://e.com/api/moby/meta?api=2")
         XCTAssertEqual(discovery.media.image.maxSize, 1000)
         XCTAssertEqual(discovery.media.video.maxSize, 2000)
     }

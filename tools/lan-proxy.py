@@ -4,7 +4,10 @@ Forwards a port on this computer's Wi-Fi address to the DDEV router, so an
 iPhone on the same network can reach a local site while testing. Stop it with
 Ctrl+C when done.
 
-    tools/lan-proxy.py 192.168.1.189 8080
+    tools/lan-proxy.py 192.168.1.189 8080 [ROUTER_PORT]
+
+ROUTER_PORT is DDEV's router HTTP port, 80 by default. `ddev describe` shows
+it in the site's http:// URL, such as 30002.
 
 The site also needs a hostname that resolves to that address, such as
 quicksketch.192-168-1-189.nip.io, added to DDEV's additional_fqdns.
@@ -14,6 +17,7 @@ import sys
 
 LISTEN_HOST = sys.argv[1] if len(sys.argv) > 1 else "127.0.0.1"
 LISTEN_PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 8080
+ROUTER_PORT = int(sys.argv[3]) if len(sys.argv) > 3 else 80
 
 
 async def pipe(reader, writer):
@@ -29,7 +33,7 @@ async def pipe(reader, writer):
 
 async def handle(client_reader, client_writer):
     try:
-        reader, writer = await asyncio.open_connection("127.0.0.1", 80)
+        reader, writer = await asyncio.open_connection("127.0.0.1", ROUTER_PORT)
     except OSError:
         client_writer.close()
         return

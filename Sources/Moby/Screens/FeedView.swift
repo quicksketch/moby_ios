@@ -7,7 +7,8 @@ import SwiftUI
 final class FeedModel {
     static let pageSize = 20
     var posts: [Post] = []
-    var descriptionsAreHtml = false
+    /// How the site stores descriptions, and the formatting it keeps.
+    var descriptionInfo = DescriptionInfo()
     /// The order the site shows a post's parts in, which the cards follow.
     var postOrder = DisplayInfo.defaultOrder
     /// What the site's module lacks that the app could use, for the update
@@ -40,7 +41,7 @@ final class FeedModel {
         error = nil
         do {
             let discovery = try await model.requireDiscovery()
-            descriptionsAreHtml = discovery.description.html
+            descriptionInfo = discovery.description
             postOrder = discovery.display.parts
             showUpdateNotice(discovery.compatibility, model)
             let result = try await model.api().listPosts(page: page, limit: Self.pageSize)
@@ -130,7 +131,7 @@ struct FeedView: View {
                 }
                 ForEach(feed.posts) { post in
                     Button { router.path.append(.post(post.id)) } label: {
-                        PostCard(post: post, descriptionIsHtml: feed.descriptionsAreHtml, order: feed.postOrder)
+                        PostCard(post: post, descriptionInfo: feed.descriptionInfo, order: feed.postOrder)
                     }
                     .buttonStyle(.plain)
                     .padding(.horizontal, 16)
@@ -206,7 +207,7 @@ struct FeedView: View {
 /// are shown in `order`, the order the site shows them in.
 struct PostCard: View {
     let post: Post
-    let descriptionIsHtml: Bool
+    let descriptionInfo: DescriptionInfo
     let order: [String]
 
     var body: some View {
@@ -231,8 +232,8 @@ struct PostCard: View {
                         .font(.caption)
                     }
                 case "description":
-                    let text = HtmlText.toPlainText(post.description, isHtml: descriptionIsHtml)
-                    if !text.isEmpty { Text(text).lineLimit(8) }
+                    let text = FormattedText.attributed(post.description, info: descriptionInfo)
+                    if !text.characters.isEmpty { Text(text).lineLimit(8) }
                 case "media":
                     if !post.media.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {

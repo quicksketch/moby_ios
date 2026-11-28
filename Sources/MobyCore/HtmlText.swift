@@ -8,11 +8,11 @@ import Foundation
 /// descriptions as HTML; it shows them as plain text.
 public enum HtmlText {
 
-    nonisolated(unsafe) private static let tag = try! NSRegularExpression(pattern: "<[a-zA-Z/!][^>]*>")
-    nonisolated(unsafe) private static let blockBreak = try! NSRegularExpression(
+    private static let tag = try! NSRegularExpression(pattern: "<[a-zA-Z/!][^>]*>")
+    private static let blockBreak = try! NSRegularExpression(
         pattern: "(?i)<br\\s*/?>|</(p|div|li|h[1-6]|blockquote)>"
     )
-    nonisolated(unsafe) private static let entity = try! NSRegularExpression(pattern: "&(#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z]+);")
+    private static let entity = try! NSRegularExpression(pattern: "&(#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z]+);")
     private static let named = ["amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'", "nbsp": "\u{00A0}"]
 
     /// Escapes text for an HTML description.

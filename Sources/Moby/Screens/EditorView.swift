@@ -46,6 +46,7 @@ private struct EditorForm: View {
     @State private var picked: [PhotosPickerItem] = []
     @State private var altItem: EditorMedia?
     @State private var viewItem: EditorMedia?
+    @State private var linkRequest: LinkRequest?
 
     var body: some View {
         Group {
@@ -65,7 +66,8 @@ private struct EditorForm: View {
         .toolbar {
             // The description is multi-line, so Return can't close the keyboard.
             // Not while editing alt text, whose sheet has its own Done.
-            if altItem == nil {
+            // Nor for the link's sheet. The formatted description has its own.
+            if altItem == nil && linkRequest == nil {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("Done") {
@@ -85,6 +87,7 @@ private struct EditorForm: View {
         .sheet(item: $altItem) { item in
             AltTextSheet(item: item, maxLength: editor.discovery?.limits.maxAltLength ?? 2000)
         }
+        .sheet(item: $linkRequest) { request in LinkSheet(request: request) }
         .fullScreenCover(item: $viewItem) { item in MediaViewer(item: item) }
         .alert("Compress this video?", isPresented: Binding(get: { editor.compressionOffer != nil }, set: { _ in })) {
             Button("Compress") { editor.answerCompressionOffer(true) }
@@ -106,13 +109,22 @@ private struct EditorForm: View {
                         .font(.caption)
                         .foregroundStyle(editor.errorField == "description" ? Color.red : .secondary)
                         .accessibilityHidden(true)
-                    TextField("What's happening?", text: $editor.description, prompt: Text(""), axis: .vertical)
-                        .lineLimit(4...)
-                        .accessibilityIdentifier("description")
+                    if editor.descriptionMode == .formatted {
+                        FormattedTextEditor(initial: editor.richDescription, tags: discovery.description.richTags,
+                                            onChange: { editor.setRichDescription($0) }, onLink: { linkRequest = $0 })
+                    } else {
+                        TextField("What's happening?", text: $editor.description, prompt: Text(""), axis: .vertical)
+                            .lineLimit(4...)
+                            .accessibilityIdentifier("description")
+                    }
                 }
                 .listRowBackground(editor.errorField == "description" ? Color.red.opacity(0.1) : nil)
                 if editor.descriptionIsRaw {
                     Text("This post has formatting, so it is edited as HTML.").font(.footnote).foregroundStyle(.secondary)
+                }
+            } footer: {
+                if editor.descriptionMode == .formatted {
+                    Text("Select text to format it.")
                 }
             }
             mediaSection

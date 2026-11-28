@@ -7,7 +7,7 @@ public enum Hashtags {
     /// A "#" and a letter, then letters, marks, numbers, "_" and "-". It must
     /// start the text or follow whitespace, "(" or "[", so the "#" in a link or
     /// an HTML entity isn't one.
-    nonisolated(unsafe) private static let pattern = try! NSRegularExpression(
+    private static let pattern = try! NSRegularExpression(
         pattern: #"(?:^|(?<=[\s(\[]))#(\p{L}[\p{L}\p{M}\p{N}_-]*)"#
     )
 

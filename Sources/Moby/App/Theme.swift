@@ -89,6 +89,17 @@ extension View {
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets())
     }
+
+    /// Shows a link or button in a form without the row's background or
+    /// separator, like Android's text and outlined buttons below a form.
+    ///
+    /// - Parameter isLink: Whether it's a text link, which lines up with the
+    ///   text in rows and footers. Buttons fill the form's width.
+    func plainFormRow(isLink: Bool = false) -> some View {
+        listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: 6, leading: isLink ? 20 : 0, bottom: 6, trailing: 0))
+    }
 }
 
 /// A form section's heading: bold and in sentence case, as in the Android app,

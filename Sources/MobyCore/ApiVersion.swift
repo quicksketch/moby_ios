@@ -9,12 +9,12 @@ import Foundation
 /// `Discovery.supports(_:)` first.
 public enum ApiVersion {
     /// The version the app is built for, sent as ?api= on every request.
-    public static let current = 1
+    public static let current = 2
 
     /// The oldest site version the app can work with at all.
-    public static let minSite = 1
+    public static let minSite = 2
 
-    /// A change to the API after version 1.
+    /// A change to the API after `minSite`.
     public struct Change: Sendable {
         public var version: Int
         /// What users gain from it, such as "Tags", or nil if they wouldn't
@@ -29,7 +29,7 @@ public enum ApiVersion {
         }
     }
 
-    /// The changes the app uses, oldest first. Version 1 is the baseline.
+    /// The changes the app uses, oldest first. `minSite` is the baseline.
     public static let changes: [Change] = []
 }
 
