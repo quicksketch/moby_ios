@@ -112,29 +112,15 @@ struct FeedView: View {
     @Environment(Router.self) private var router
     @State private var feed = FeedModel()
     @State private var confirmLogOut = false
+    /// Incremented when the feed is shown afresh, after a post is saved. The
+    /// list is then replaced by a new one, which starts at the top as when the
+    /// feed is opened, rather than scrolling up to the new post.
+    @State private var freshLoads = 0
 
     var body: some View {
-        ScrollViewReader { scroller in
-            List {
-                if let missing = feed.updateNotice {
-                    UpdateNotice(missing: missing) { feed.dismissUpdateNotice(model) }
-                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(
-                            RoundedRectangle(cornerRadius: 12)
-                                .fill(Color(.secondarySystemBackground))
-                                .padding(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                        )
-                }
-                if feed.posts.isEmpty && !feed.refreshing {
-                    Text("No posts yet. Tap New post to share photos or videos.").foregroundStyle(.secondary)
-                }
-                ForEach(feed.posts) { post in
-                    Button { router.path.append(.post(post.id)) } label: {
-                        PostCard(post: post, descriptionInfo: feed.descriptionInfo, order: feed.postOrder)
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.horizontal, 16)
+        List {
+            if let missing = feed.updateNotice {
+                UpdateNotice(missing: missing) { feed.dismissUpdateNotice(model) }
                     .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                     .listRowSeparator(.hidden)
                     .listRowBackground(
@@ -142,20 +128,35 @@ struct FeedView: View {
                             .fill(Color(.secondarySystemBackground))
                             .padding(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                     )
-                    .id(post.id)
-                }
-                if feed.hasMore {
-                    Button(feed.loadingMore ? "Loading…" : "Load more") { Task { await feed.loadMore(model) } }
-                        .frame(maxWidth: .infinity)
-                }
             }
-            .listStyle(.plain)
-            .refreshable { await feed.refresh(model) }
-            .onChange(of: router.postSaved) {
-                Task {
-                    await feed.refresh(model)
-                    if let first = feed.posts.first { scroller.scrollTo(first.id, anchor: .top) }
+            if feed.posts.isEmpty && !feed.refreshing {
+                Text("No posts yet. Tap New post to share photos or videos.").foregroundStyle(.secondary)
+            }
+            ForEach(feed.posts) { post in
+                Button { router.path.append(.post(post.id)) } label: {
+                    PostCard(post: post, descriptionInfo: feed.descriptionInfo, order: feed.postOrder)
                 }
+                .buttonStyle(.plain)
+                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                .listRowSeparator(.hidden)
+                .listRowBackground(
+                    RoundedRectangle(cornerRadius: 12)
+                        .fill(Color(.secondarySystemBackground))
+                        .padding(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                )
+            }
+            if feed.hasMore {
+                Button(feed.loadingMore ? "Loading…" : "Load more") { Task { await feed.loadMore(model) } }
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .listStyle(.plain)
+        .refreshable { await feed.refresh(model) }
+        .id(freshLoads)
+        .onChange(of: router.postSaved) {
+            Task {
+                await feed.refresh(model)
+                freshLoads += 1
             }
         }
         .contentMargins(.bottom, floatingActionsClearance, for: .scrollContent)
@@ -204,14 +205,15 @@ struct FeedView: View {
 }
 
 /// A post in the feed. Its date, photos and videos, description and location
-/// are shown in `order`, the order the site shows them in.
+/// are shown in `order`, the order the site shows them in. The photos and
+/// videos are a carousel across the card's full width; the rest is inset.
 struct PostCard: View {
     let post: Post
     let descriptionInfo: DescriptionInfo
     let order: [String]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             ForEach(order, id: \.self) { part in
                 switch part {
                 case "date":
@@ -223,6 +225,7 @@ struct PostCard: View {
                                 .overlay(Capsule().stroke(.secondary))
                         }
                     }
+                    .padding(.horizontal, 16)
                 case "location":
                     if let name = post.location?.name {
                         HStack(spacing: 3) {
@@ -230,16 +233,13 @@ struct PostCard: View {
                             Text(name).lineLimit(1)
                         }
                         .font(.caption)
+                        .padding(.horizontal, 16)
                     }
                 case "description":
                     let text = FormattedText.attributed(post.description, info: descriptionInfo)
-                    if !text.characters.isEmpty { Text(text).lineLimit(8) }
+                    if !text.characters.isEmpty { Text(text).lineLimit(8).padding(.horizontal, 16) }
                 case "media":
-                    if !post.media.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) { ForEach(post.media) { MediaThumbnail(media: $0) } }
-                        }
-                    }
+                    if !post.media.isEmpty { MediaCarousel(media: post.media) }
                 default:
                     EmptyView()
                 }
@@ -251,32 +251,116 @@ struct PostCard: View {
     }
 }
 
-struct MediaThumbnail: View {
+/// A post's photos and videos, one at a time, swiped sideways, as in social
+/// media feeds. Every item is cropped to the first one's shape, within limits,
+/// so the post doesn't change height while swiping.
+struct MediaCarousel: View {
+    let media: [Media]
+    /// The ID of the item shown.
+    @State private var shown: Int64?
+
+    private var index: Int { media.firstIndex { $0.id == shown } ?? 0 }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 0) {
+                    ForEach(Array(media.enumerated()), id: \.element.id) { position, item in
+                        CarouselItem(media: item)
+                            .containerRelativeFrame(.horizontal)
+                            .accessibilityLabel(Self.label(item, position: position, count: media.count))
+                    }
+                }
+                .scrollTargetLayout()
+            }
+            .scrollTargetBehavior(.paging)
+            .scrollIndicators(.hidden)
+            .scrollPosition(id: $shown)
+            // A single item doesn't move.
+            .scrollDisabled(media.count < 2)
+            .aspectRatio(media.carouselAspectRatio, contentMode: .fit)
+            .overlay(alignment: .topTrailing) {
+                if media.count > 1 {
+                    Text("\(index + 1)/\(media.count)")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(.black.opacity(0.55), in: Capsule())
+                        .padding(10)
+                        .accessibilityHidden(true)
+                }
+            }
+            if media.count > 1 {
+                PageDots(count: media.count, current: index)
+            }
+        }
+    }
+
+    /// What VoiceOver reads for an item: its alt text, kind, and place.
+    static func label(_ item: Media, position: Int, count: Int) -> String {
+        let kind = item.isVideo ? "Video" : "Photo"
+        let place = count > 1 ? "\(kind) \(position + 1) of \(count)" : kind
+        return item.alt.isEmpty ? place : "\(item.alt), \(place)"
+    }
+}
+
+/// One photo or video in a carousel, cropped to fill it.
+private struct CarouselItem: View {
     let media: Media
 
     var body: some View {
-        ZStack {
-            Rectangle().fill(Color(.secondarySystemBackground))
-            // Without a thumbnail, remote videos aren't downloaded to show a frame.
-            if let url = URL(string: media.thumbnail?.url ?? (media.isVideo ? "" : media.url)) {
-                AsyncImage(url: url) { $0.resizable().scaledToFill() } placeholder: { EmptyView() }
-                    .accessibilityLabel(media.alt)
+        // The rectangle sizes the item to its slot. The image is an overlay, so
+        // an image wider or taller than the carousel's shape can't make the item
+        // bigger and spill into the next slot; it's cropped to the slot instead.
+        Rectangle().fill(Color(.secondarySystemBackground))
+            .overlay {
+                // Without a thumbnail, remote videos aren't downloaded to show a frame.
+                if let url = URL(string: media.thumbnail?.url ?? (media.isVideo ? "" : media.url)) {
+                    AsyncImage(url: url) { $0.resizable().scaledToFill() } placeholder: { ProgressView() }
+                }
             }
+            .overlay { videoBadge }
+            .clipped()
+            .accessibilityElement(children: .ignore)
+    }
+
+    /// The play icon and duration, over a video's thumbnail.
+    private var videoBadge: some View {
+        Group {
             if media.isVideo {
-                VStack(spacing: 2) {
-                    Image(systemName: "play.fill").font(.title)
-                        .foregroundStyle(media.thumbnail != nil ? .white : .primary)
-                        .padding(8)
-                        .background(media.thumbnail != nil ? Color.black.opacity(0.4) : .clear, in: Circle())
-                        .accessibilityLabel("Video")
+                let onImage = media.thumbnail != nil
+                VStack(spacing: 6) {
+                    Image(systemName: "play.fill").font(.largeTitle)
+                        .foregroundStyle(onImage ? .white : .primary)
+                        .padding(14)
+                        .background(onImage ? Color.black.opacity(0.45) : .clear, in: Circle())
                     if let duration = media.duration {
-                        Text(formatDuration(duration)).font(.caption).foregroundStyle(media.thumbnail != nil ? .white : .primary)
+                        Text(formatDuration(duration)).font(.subheadline.monospacedDigit())
+                            .foregroundStyle(onImage ? .white : .primary)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(onImage ? Color.black.opacity(0.45) : .clear, in: RoundedRectangle(cornerRadius: 4))
                     }
                 }
             }
         }
-        .frame(width: 120, height: 120)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+/// Dots under a carousel, the current one filled.
+struct PageDots: View {
+    let count: Int
+    let current: Int
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(0..<count, id: \.self) { i in
+                Circle()
+                    .fill(i == current ? Color.mobyAction : Color.secondary.opacity(0.4))
+                    .frame(width: 6, height: 6)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityHidden(true)
     }
 }
 

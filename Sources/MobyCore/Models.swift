@@ -343,6 +343,31 @@ public struct Media: Decodable, Sendable, Identifiable, Hashable {
     }
 
     public var isVideo: Bool { type == "video" }
+
+    /// Width over height, from the original's size, or else its thumbnail's,
+    /// or nil if neither is known.
+    public var aspectRatio: Double? {
+        if let width, let height, width > 0, height > 0 { return Double(width) / Double(height) }
+        if let w = thumbnail?.width, let h = thumbnail?.height, w > 0, h > 0 { return Double(w) / Double(h) }
+        return nil
+    }
+}
+
+extension Array where Element == Media {
+    /// The tallest a feed carousel can be, as width over height: 4:5.
+    public static let tallestCarousel = 4.0 / 5.0
+    /// The widest a feed carousel can be: 1.91:1.
+    public static let widestCarousel = 1.91
+
+    /// The shape of a post's media carousel in the feed, as width over height.
+    ///
+    /// The first item sets it, between 4:5 and 1.91:1, as in social media
+    /// feeds. Every item is cropped to it, so the post doesn't change height
+    /// as the user swipes. Without a known size it's square.
+    public var carouselAspectRatio: Double {
+        guard let ratio = first?.aspectRatio else { return 1 }
+        return Swift.min(Swift.max(ratio, Self.tallestCarousel), Self.widestCarousel)
+    }
 }
 
 public struct Thumbnail: Decodable, Sendable, Hashable {

@@ -157,6 +157,24 @@ final class MobyAPITests: XCTestCase {
         XCTAssertEqual(transport.requests[0].url?.absoluteString, "https://example.com/api/moby/posts/5?api=2")
         XCTAssertEqual(transport.requests[0].value(forHTTPHeaderField: "Authorization"), "Bearer t0k")
     }
+    func testCarouselTakesTheFirstItemsShapeWithinLimits() throws {
+        func media(_ json: String) throws -> Media {
+            try JSONDecoder().decode(Media.self, from: Data(#"{"id":1,"status":"attached","filename":"f","mime_type":"image/jpeg","size":1,"url":"u","#.utf8 + Data(json.utf8)))
+        }
+        let landscape = try media(#""width":1600,"height":1200}"#)
+        let portrait = try media(#""width":1080,"height":1920}"#)
+        let panorama = try media(#""width":4000,"height":1000}"#)
+        let thumbnailOnly = try media(#""thumbnail":{"url":"t","width":480,"height":360}}"#)
+        let unknown = try media("}")
+        XCTAssertEqual([landscape, portrait].carouselAspectRatio, 4.0 / 3.0, accuracy: 0.001)
+        // Tall and wide items are limited to 4:5 and 1.91:1.
+        XCTAssertEqual([portrait, landscape].carouselAspectRatio, 0.8, accuracy: 0.001)
+        XCTAssertEqual([panorama].carouselAspectRatio, 1.91, accuracy: 0.001)
+        // A video's thumbnail gives its shape when the video's own isn't known.
+        XCTAssertEqual([thumbnailOnly].carouselAspectRatio, 4.0 / 3.0, accuracy: 0.001)
+        XCTAssertEqual([unknown, landscape].carouselAspectRatio, 1)
+        XCTAssertEqual([Media]().carouselAspectRatio, 1)
+    }
     func testParsesAuthMechanisms() throws {
         let json = """
         {"api_version":2,"site":{"name":"S","url":"u"},
