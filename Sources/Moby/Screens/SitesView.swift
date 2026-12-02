@@ -18,20 +18,30 @@ struct SitesView: View {
                     Button { router.path.append(.login(siteId: nil)) } label: { Label("Add site", systemImage: "plus") }
                         .buttonStyle(.mobyProminent)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .safeAreaInset(edge: .bottom) { PrivacyPolicyLink().padding(.bottom, 8) }
             } else {
-                List(model.sites) { site in
-                    Button { open(site) } label: { SiteRow(site: site) }
-                        // Plain, so the row's text isn't tinted like a link.
-                        .buttonStyle(.plain)
-                        .disabled(busy)
-                        .contextMenu { menu(site) }
-                        .swipeActions { Button("Remove site", role: .destructive) { confirmRemove = site } }
-                        .overlay(alignment: .trailing) {
-                            Menu { menu(site) } label: { Image(systemName: "ellipsis.circle").font(.title3).touchTarget() }
-                                .accessibilityLabel("Options for \(site.displayName)")
+                List {
+                    Section {
+                        ForEach(model.sites) { site in
+                            Button { open(site) } label: { SiteRow(site: site) }
+                                // Plain, so the row's text isn't tinted like a link.
+                                .buttonStyle(.plain)
                                 .disabled(busy)
+                                .contextMenu { menu(site) }
+                                .swipeActions { Button("Remove site", role: .destructive) { confirmRemove = site } }
+                                .overlay(alignment: .trailing) {
+                                    Menu { menu(site) } label: { Image(systemName: "ellipsis.circle").font(.title3).touchTarget() }
+                                        .accessibilityLabel("Options for \(site.displayName)")
+                                        .disabled(busy)
+                                }
                         }
+                    } footer: {
+                        PrivacyPolicyLink().frame(maxWidth: .infinity).padding(.top, 8)
+                    }
                 }
+                // Room to scroll the link clear of the Add site button.
+                .contentMargins(.bottom, floatingActionsClearance, for: .scrollContent)
                 .overlay(alignment: .bottomTrailing) {
                     FloatingPillButton(title: "Add site", systemImage: "plus") { router.path.append(.login(siteId: nil)) }
                 }
@@ -89,6 +99,24 @@ struct SitesView: View {
                 }
             }
         }
+    }
+}
+
+/// Opens Moby's privacy policy in the browser. The App Store and Google Play
+/// require a link to it in the app. It needs no login.
+struct PrivacyPolicyLink: View {
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Button { openURL(URL(string: "https://mobyapp.org/privacy/")!) } label: {
+            Text("Privacy policy").touchTarget()
+        }
+        .buttonStyle(.plain)
+        .font(.body)
+        .foregroundStyle(Color.mobyAction)
+        .textCase(nil)
+        .accessibilityAddTraits(.isLink)
+        .accessibilityIdentifier("privacyPolicy")
     }
 }
 

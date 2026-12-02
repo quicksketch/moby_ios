@@ -460,6 +460,14 @@ struct ErrorBody: Decodable {
 }
 
 /// An error response from the API.
+/// Discovery for a site being added.
+public struct SiteDiscovery: Sendable {
+    /// The site's address after any redirects, such as "https://www.example.com"
+    /// for "example.com". Requests use this address.
+    public var siteURL: String
+    public var discovery: Discovery
+}
+
 public struct APIError: Error, LocalizedError, Sendable {
     public var status: Int
     public var code: String

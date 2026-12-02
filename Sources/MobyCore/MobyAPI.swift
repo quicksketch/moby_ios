@@ -7,7 +7,18 @@ import FoundationNetworking
 public protocol HTTPTransport: Sendable {
     /// Sends a request, with its body read from `bodyFile` if given, reporting
     /// the fraction of the body sent.
-    func send(_ request: URLRequest, bodyFile: URL?, progress: (@Sendable (Double) -> Void)?) async throws -> (Data, HTTPURLResponse)
+    ///
+    /// Redirects are followed only if `followRedirects` is true, and never
+    /// from HTTPS to HTTP. Otherwise the redirect is returned as the response.
+    func send(_ request: URLRequest, bodyFile: URL?, followRedirects: Bool,
+              progress: (@Sendable (Double) -> Void)?) async throws -> (Data, HTTPURLResponse)
+}
+
+extension HTTPTransport {
+    /// Sends a request without following redirects.
+    func send(_ request: URLRequest, bodyFile: URL?, progress: (@Sendable (Double) -> Void)?) async throws -> (Data, HTTPURLResponse) {
+        try await send(request, bodyFile: bodyFile, followRedirects: false, progress: progress)
+    }
 }
 
 /// A file to upload. It is streamed from disk, never held in memory.
@@ -52,6 +63,27 @@ public struct MobyAPI: Sendable {
     }
 
     public func discover() async throws -> Discovery { try await get("/meta") }
+
+    /// Loads discovery for the login screen, and finds the site's address.
+    ///
+    /// - Parameter followRedirects: Whether to follow redirects, such as from
+    ///   example.com to www.example.com, and use the address they lead to.
+    ///   Only for a site being added, whose address the user just typed and
+    ///   is shown. Never for a saved site: a redirect added later could
+    ///   otherwise move its login to another server without the user knowing.
+    ///   No other request follows redirects, so credentials and the token are
+    ///   only ever sent to the site's saved address.
+    public func discoverSite(followRedirects: Bool) async throws -> SiteDiscovery {
+        let (data, response) = try await transport.send(request("GET", "/meta"), bodyFile: nil, followRedirects: followRedirects, progress: nil)
+        let discovery: Discovery = try decode(data, response)
+        // The redirected URL ends with the same path, after the site's address.
+        let base = String(baseURL.absoluteString.dropLast("/api/moby".count))
+        var siteURL = base
+        if let url = response.url?.absoluteString, let end = url.range(of: "/api/moby/meta"), end.lowerBound > url.startIndex {
+            siteURL = String(url[..<end.lowerBound])
+        }
+        return SiteDiscovery(siteURL: siteURL, discovery: discovery)
+    }
 
     /// Logs in with a mechanism's credentials, or sends a later step of a
     /// login. Some mechanisms answer with another step instead of a token.
@@ -150,6 +182,9 @@ public struct MobyAPI: Sendable {
 
     private func check(_ data: Data, _ response: HTTPURLResponse) throws {
         guard !(200..<300).contains(response.statusCode) else { return }
+        if (300..<400).contains(response.statusCode) {
+            throw redirectError(response)
+        }
         if let body = try? JSONDecoder().decode(ErrorBody.self, from: data) {
             throw APIError(status: response.statusCode, code: body.error.code, message: body.error.message, field: body.error.field,
                            restart: body.error.restart ?? false)
@@ -157,6 +192,23 @@ public struct MobyAPI: Sendable {
         throw APIError(status: response.statusCode, code: "http_\(response.statusCode)",
                        message: "The site returned an unexpected error (\(response.statusCode)).")
     }
+}
+
+/// The error for a redirect the transport didn't follow, which it only does
+/// when adding a site (see `MobyAPI.discoverSite`). Names the site's new
+/// address if it can, so the user can add the site again knowingly.
+func redirectError(_ response: HTTPURLResponse) -> APIError {
+    var message = "The site redirected the request to another address. Check the site's address and add it again."
+    if let location = response.value(forHTTPHeaderField: "Location"),
+       let target = URL(string: location, relativeTo: response.url)?.absoluteString,
+       let end = target.range(of: "/api/moby/"), end.lowerBound > target.startIndex {
+        var address = String(target[..<end.lowerBound])
+        for scheme in ["https://", "http://"] where address.hasPrefix(scheme) {
+            address.removeFirst(scheme.count)
+        }
+        message = "This site has moved to \(address). Add the site again using that address."
+    }
+    return APIError(status: response.statusCode, code: "redirected", message: message)
 }
 
 /// A message for the user describing why a request failed. See

@@ -135,10 +135,18 @@ final class MediaRulesTests: XCTestCase {
 final class FakeTransport: HTTPTransport, @unchecked Sendable {
     var requests: [URLRequest] = []
     var replies: [(Int, String)] = []
-    func send(_ request: URLRequest, bodyFile: URL?, progress: (@Sendable (Double) -> Void)?) async throws -> (Data, HTTPURLResponse) {
+    /// For the next reply: the URL it came from after redirects, and headers.
+    var replyURL: URL?
+    var replyHeaders: [String: String]?
+    /// Whether each request asked to follow redirects.
+    var followed: [Bool] = []
+    func send(_ request: URLRequest, bodyFile: URL?, followRedirects: Bool,
+              progress: (@Sendable (Double) -> Void)?) async throws -> (Data, HTTPURLResponse) {
         requests.append(request)
+        followed.append(followRedirects)
         let (status, body) = replies.isEmpty ? (200, "{}") : replies.removeFirst()
-        return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+        defer { replyURL = nil; replyHeaders = nil }
+        return (Data(body.utf8), HTTPURLResponse(url: replyURL ?? request.url!, statusCode: status, httpVersion: nil, headerFields: replyHeaders)!)
     }
 }
 
@@ -280,5 +288,65 @@ final class MobyAPITests: XCTestCase {
         XCTAssertEqual(transport.requests[0].url?.absoluteString, "https://e.com/api/moby/meta?api=2")
         XCTAssertEqual(discovery.media.image.maxSize, 1000)
         XCTAssertEqual(discovery.media.video.maxSize, 2000)
+    }
+    static let minimalDiscovery = """
+    {"api_version":2,"site":{"name":"S","url":"u"},
+     "limits":{"max_upload_size":3000,"max_media_per_post":4},
+     "media":{"image":{"extensions":["jpg"],"max_size":1000},"video":{"extensions":["mp4"],"max_size":2000}}}
+    """
+    func testDiscoverSiteFindsTheAddressAfterARedirect() async throws {
+        let transport = FakeTransport()
+        transport.replies = [(200, Self.minimalDiscovery)]
+        // URLSession followed example.com's redirect to www.example.com.
+        transport.replyURL = URL(string: "https://www.example.com/api/moby/meta?api=2")
+        let found = try await MobyAPI(siteURL: "https://example.com", transport: transport).discoverSite(followRedirects: true)
+        XCTAssertEqual(transport.followed, [true])
+        XCTAssertEqual(found.siteURL, "https://www.example.com")
+        XCTAssertEqual(found.discovery.site.name, "S")
+    }
+    func testDiscoverSiteKeepsTheAddressWithoutARedirect() async throws {
+        let transport = FakeTransport()
+        transport.replies = [(200, Self.minimalDiscovery)]
+        let found = try await MobyAPI(siteURL: "https://example.com/", transport: transport).discoverSite(followRedirects: true)
+        XCTAssertEqual(found.siteURL, "https://example.com")
+    }
+    func testASavedSiteDoesNotFollowARedirect() async throws {
+        // Logging in to a saved site again: a redirect added since could
+        // otherwise move its login to another server.
+        let transport = FakeTransport()
+        transport.replies = [(301, "")]
+        transport.replyHeaders = ["Location": "https://evil.example/api/moby/meta?api=2"]
+        do {
+            _ = try await MobyAPI(siteURL: "https://example.com", transport: transport).discoverSite(followRedirects: false)
+            XCTFail("Expected an error")
+        } catch let error as APIError {
+            XCTAssertEqual(error.code, "redirected")
+            XCTAssertEqual(error.message, "This site has moved to evil.example. Add the site again using that address.")
+        }
+        XCTAssertEqual(transport.followed, [false])
+    }
+    func testOtherRequestsDoNotFollowRedirects() async throws {
+        let transport = FakeTransport()
+        transport.replies = [(302, ""), (200, #"{"tags":[]}"#), (200, "{}")]
+        let api = MobyAPI(siteURL: "https://example.com", transport: transport, token: { "t0k" })
+        _ = try? await api.listPosts()
+        _ = try await api.suggestTags("a")
+        _ = try? await api.discover()
+        XCTAssertEqual(transport.followed, [false, false, false])
+    }
+    func testARedirectedLoginNamesTheNewAddress() async throws {
+        // The app's transport doesn't follow redirects for POST, so the
+        // redirect itself is the response.
+        let transport = FakeTransport()
+        transport.replies = [(301, "")]
+        transport.replyHeaders = ["Location": "https://www.example.com/api/moby/auth/token?api=2"]
+        do {
+            _ = try await MobyAPI(siteURL: "https://example.com", transport: transport)
+                .login(mechanism: "password", credentials: ["username": "Tim Erickson", "password": "secret"], deviceName: "iPhone")
+            XCTFail("Expected an error")
+        } catch let error as APIError {
+            XCTAssertEqual(error.code, "redirected")
+            XCTAssertEqual(error.message, "This site has moved to www.example.com. Add the site again using that address.")
+        }
     }
 }
